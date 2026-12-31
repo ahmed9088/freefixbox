@@ -43,7 +43,7 @@
   {
    "slug": "student",
    "name": "Student Tools",
-   "description": "Portal photos, signatures, grades and citations for students, including exact sizes admission forms ask for."
+   "description": "Portal photos, signatures, grades and citations for students, including the exact sizes that admission forms ask for."
   },
   {
    "slug": "calculators",
@@ -2818,6 +2818,11 @@
     "Download the JPG and check the size shown next to it before uploading to the portal.",
     "If the portal also asks for exact pixel dimensions, use Photo Size for Online Forms instead, which sets both size and KB limit together.",
     "Your photo is processed in your browser. It is never uploaded, which matters for ID and passport photos."
+   ],
+   "tips": [
+    "Start from the original photo, not a screenshot of it. Screenshots add borders and blur that compression then has to spend size on.",
+    "If the portal names both a KB limit and pixel dimensions, set the dimensions first, then compress. Doing it the other way round often pushes the file back over the limit.",
+    "Keep the downloaded file name simple, like ahmed-photo.jpg. Some portals reject spaces and brackets in file names."
    ]
   },
   {
@@ -2831,6 +2836,11 @@
     "Read the result note. It tells you the real before and after size, and says plainly if the target could not be reached.",
     "Scanned PDFs shrink less because the scan itself is a big image. In that case, split out only the pages the portal needs, or re-scan at a lower resolution.",
     "Keep the file name simple, like your-name-cv.pdf, so the portal and the recruiter both handle it well."
+   ],
+   "tips": [
+    "Send the compressed copy, but keep your original PDF untouched. You may need the full quality version later.",
+    "Open the compressed PDF once before uploading and check that text is still selectable and links still work.",
+    "If the portal limit is 200KB rather than 100KB, use the 200KB preset. Bigger allowance means a clearer document."
    ]
   },
   {
@@ -2856,6 +2866,11 @@
      "slug": "compress-image-to-exact-size",
      "label": "Compress to an exact KB size"
     }
+   ],
+   "tips": [
+    "Convert a whole batch at once instead of one photo at a time. The tool accepts several files together.",
+    "Keep the HEIC originals on your phone as your master copies. JPG is for sharing, HEIC is smaller to store.",
+    "If a converted photo looks sideways, rotate it with the Rotate and Flip Image tool rather than converting again."
    ]
   },
   {
@@ -2883,6 +2898,11 @@
     "The link itself is printed inside the QR pattern. There is no FreeFixBox server in the middle, so nothing can switch it off later.",
     "Download the PNG and test it with your phone camera before printing.",
     "Dynamic codes from paid services add scan tracking by routing people through their server. If you do not need tracking, a free permanent code is the safer choice."
+   ],
+   "tips": [
+    "Test the printed code with a second phone before printing many copies.",
+    "Print at least 3 cm wide for a counter or poster. Small codes fail in poor light.",
+    "A code that holds the link directly can never be switched off by a QR service. That is the whole point."
    ]
   },
   {
@@ -2921,6 +2941,11 @@
      "slug": "passport-photo-size",
      "label": "Passport Photo Size preset"
     }
+   ],
+   "tips": [
+    "Use a plain light wall behind you and face a window. Even light matters more than the camera.",
+    "Leave a little space above your head in the original photo so the crop does not cut it off.",
+    "Print the A4 sheet at 100 percent scale, not fit to page, or the photo size will change."
    ]
   },
   {
@@ -3167,6 +3192,11 @@
      "slug": "whatsapp-qr-code",
      "label": "WhatsApp QR Code preset"
     }
+   ],
+   "tips": [
+    "Print the code and place it where guests already look, near the counter or the menu.",
+    "If you change the Wi-Fi password, print a fresh code. The old one holds the old password.",
+    "Use the large download size for print so the edges stay sharp."
    ]
   },
   {
@@ -3215,6 +3245,11 @@
      "slug": "photo-size-for-online-forms",
      "label": "Photo Size for Online Forms"
     }
+   ],
+   "tips": [
+    "Sign on plain white paper with a dark pen, then photograph it straight from above in good light.",
+    "Crop close to the signature before resizing, so the strokes stay readable at small sizes.",
+    "Check the form notice for both pixel size and KB limit. Portals usually enforce both."
    ]
   },
   {
@@ -3239,6 +3274,11 @@
      "slug": "split-pdf",
      "label": "Split PDF"
     }
+   ],
+   "tips": [
+    "Scanned pages are usually the heavy part. Re-scanning at 200 dpi instead of 300 dpi often halves the size with no visible loss.",
+    "Remove blank pages before compressing. Every page you drop is size you do not have to squeeze.",
+    "After compressing, zoom to 150 percent and confirm small text is still readable."
    ]
   },
   {
