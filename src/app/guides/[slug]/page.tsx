@@ -36,7 +36,7 @@ export default async function Guide({ params }: { params: Promise<{ slug: string
 
   return (
     <article className="guide">
-      <p className="muted"><Link href="/guides/">Guides</Link> / {g.name}</p>
+      <p className="breadcrumb"><Link href="/guides/">Guides</Link><span className="sep" aria-hidden="true">/</span>{g.name}</p>
       <h1>{g.name}</h1>
       <p className="byline">By Ahmed Saffar Memon · Updated December 2026</p>
       <p className="page-intro">{g.description}</p>
@@ -59,6 +59,7 @@ export default async function Guide({ params }: { params: Promise<{ slug: string
                   const tool = tools.find((t) => t.slug === link.slug);
                   return (
                     <Link className="card" key={link.slug} href={`/tools/${link.slug}/`}>
+                      <span className="tile" aria-hidden="true">{link.label.charAt(0)}</span>
                       <h3>{link.label}</h3>
                       {tool && <p>{tool.description}</p>}
                     </Link>
