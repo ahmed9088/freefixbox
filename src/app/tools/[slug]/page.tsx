@@ -11,7 +11,19 @@ import { breadcrumbSchema, faqSchema, toolSchema } from '@/lib/schema';
 import { howToSteps, toolFaqs } from '@/lib/toolContent';
 
 // Tool engines load only on tool pages, never in the homepage bundle.
-const ToolWorkbench = dynamic(() => import('@/components/tools/ToolWorkbench'));
+const ToolWorkbench = dynamic(() => import('@/components/tools/ToolWorkbench'), {
+  loading: () => (
+    <section className="panel tool-panel" aria-label="Tool">
+      <div className="tool-skeleton" aria-live="polite" aria-label="Loading the tool">
+        <span className="skeleton-line skeleton-label" />
+        <span className="skeleton-line skeleton-input" />
+        <span className="skeleton-line skeleton-input" />
+        <span className="skeleton-line skeleton-button" />
+        <span className="sr-only">Loading the tool</span>
+      </div>
+    </section>
+  ),
+});
 
 export function generateStaticParams() {
   return [...categories, ...tools, ...presets].map((x) => ({ slug: x.slug }));
@@ -40,10 +52,11 @@ export default async function ToolRoute({ params }: { params: Promise<{ slug: st
       <>
         <JsonLd data={breadcrumbSchema([{ name: 'Home', path: '/' }, { name: category.name, path: `/tools/${slug}/` }])} />
         <h1>{category.name}</h1>
-        <p>{category.description}</p>
+        <p className="page-intro">{category.description}</p>
         <p className="muted">
           {tools.filter((t) => t.category === slug && t.status === 'live').length} free tools,
-          no sign-up, no limits. Files never leave your device.
+          no sign-up, no limits. Files never leave your device, so private documents stay
+          private. Search below, or browse the full list.
         </p>
         <ToolSearch category={slug} heading={`Search ${category.name.toLowerCase()}`} />
         <div className="grid">
@@ -85,7 +98,7 @@ export default async function ToolRoute({ params }: { params: Promise<{ slug: st
         {' / '}{item.name}
       </p>
       <h1>{item.name}</h1>
-      <p>{item.description}</p>
+      <p className="page-intro">{item.description}</p>
       {tool && (
         <p>
           <FavouriteButton slug={tool.slug} name={tool.name} />
