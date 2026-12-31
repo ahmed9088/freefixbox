@@ -225,9 +225,9 @@ export function buildZip(files) {
 }
 
 export const PASSPORT_SIZES = [
-  { id: '35x45', name: 'Passport 35 x 45 mm (413 x 531 px)', width: 413, height: 531 },
-  { id: '2x2', name: 'US visa 2 x 2 inch (600 x 600 px)', width: 600, height: 600 },
-  { id: '33x48', name: 'ID photo 33 x 48 mm (390 x 567 px)', width: 390, height: 567 },
+  { id: '35x45', name: 'Passport 35 x 45 mm', width: 413, height: 531 },
+  { id: '2x2', name: 'US visa 2 x 2 inch', width: 600, height: 600 },
+  { id: '33x48', name: 'ID photo 33 x 48 mm', width: 390, height: 567 },
   { id: '200x230', name: 'Online form 200 x 230 px', width: 200, height: 230 },
 ];
 

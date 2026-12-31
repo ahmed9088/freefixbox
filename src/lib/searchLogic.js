@@ -91,6 +91,11 @@ export const POPULAR_SLUGS = [
 
 function expandQuery(query) {
   const words = query.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  // "100kb" is one token but means the kb synonyms: exact size, compress.
+  for (const word of [...words]) {
+    const match = word.match(/^(\d+)(kb|mb)$/);
+    if (match) words.push(match[2]);
+  }
   const terms = new Set(words);
   for (const word of words) {
     for (const synonym of SYNONYMS[word] || []) {
@@ -117,7 +122,6 @@ export function searchTools(tools, query, limit = 24) {
   for (const tool of pool) {
     const name = tool.name.toLowerCase();
     const slugWords = tool.slug.replace(/-/g, ' ');
-    const haystack = `${name} ${slugWords} ${tool.category} ${(tool.keywords || []).join(' ')} ${tool.description.toLowerCase()}`;
     let score = 0;
     if (name === phrase || slugWords === phrase) score += 100;
     if (name.startsWith(phrase)) score += 40;
@@ -134,7 +138,15 @@ export function searchTools(tools, query, limit = 24) {
       // A synonym landing in the tool name or slug is a strong signal,
       // e.g. "iphone photo" -> heic, "lock pdf" -> protect.
       if (!words.includes(term) && (name.includes(term) || slugWords.includes(term))) score += 14;
-      else if (haystack.includes(term)) score += 2;
+    }
+    // Description matches only break ties for tools that already matched on
+    // name, slug or keywords. A description mention alone (for example the
+    // .htaccess generator mentioning gzip compression) must not surface a
+    // tool for "compress".
+    if (score > 0) {
+      for (const word of words) {
+        if (tool.description.toLowerCase().includes(word)) score += 1;
+      }
     }
     if (tool.status === 'live') score += 3;
     if (score > 3) scored.push({ tool, score });
