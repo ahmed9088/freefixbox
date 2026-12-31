@@ -92,38 +92,44 @@ export default async function ToolRoute({ params }: { params: Promise<{ slug: st
     <>
       <JsonLd data={toolSchema(item.name, item.description, `/tools/${slug}/`)} />
       {faqs.length > 0 && <JsonLd data={faqSchema(faqs)} />}
-      <p className="muted">
+      <p className="breadcrumb">
         <Link href="/tools/">Tools</Link>
-        {ownerCategory && <> / <Link href={`/tools/${ownerCategory.slug}/`}>{ownerCategory.name}</Link></>}
-        {' / '}{item.name}
+        {ownerCategory && <><span className="sep" aria-hidden="true">/</span><Link href={`/tools/${ownerCategory.slug}/`}>{ownerCategory.name}</Link></>}
+        <span className="sep" aria-hidden="true">/</span>{item.name}
       </p>
-      <h1>{item.name}</h1>
-      <p className="page-intro">{item.description}</p>
-      {tool && (
-        <p>
-          <FavouriteButton slug={tool.slug} name={tool.name} />
-          <RecentTracker slug={tool.slug} />
-        </p>
-      )}
+      <div className="tool-head">
+        <div>
+          <h1>{item.name}</h1>
+          <p className="page-intro">{item.description}</p>
+        </div>
+        {tool && (
+          <p>
+            <FavouriteButton slug={tool.slug} name={tool.name} />
+            <RecentTracker slug={tool.slug} />
+          </p>
+        )}
+      </div>
 
       {liveSlug ? (
         <>
           <ToolWorkbench slug={liveSlug} preset={preset?.preset} />
           <section className="panel">
             <h2>How it works</h2>
-            <ol>
+            <ol className="steps">
               {owner && howToSteps(owner).map((step) => <li key={step.slice(0, 40)}>{step}</li>)}
             </ol>
           </section>
           {faqs.length > 0 && (
             <section className="panel">
               <h2>Questions about {item.name}</h2>
-              {faqs.map((faq) => (
-                <div key={faq.q}>
-                  <h3>{faq.q}</h3>
-                  <p>{faq.a}</p>
-                </div>
-              ))}
+              <div className="faq-list">
+                {faqs.map((faq) => (
+                  <details className="faq" key={faq.q}>
+                    <summary>{faq.q}</summary>
+                    <p>{faq.a}</p>
+                  </details>
+                ))}
+              </div>
             </section>
           )}
         </>
@@ -146,6 +152,7 @@ export default async function ToolRoute({ params }: { params: Promise<{ slug: st
           <div className="grid">
             {toolPresets.map((p) => (
               <Link className="card" key={p.slug} href={`/tools/${p.slug}/`}>
+                <span className="tile" aria-hidden="true">{p.name.charAt(0)}</span>
                 <h3>{p.name}</h3>
                 <p>{p.description}</p>
               </Link>
@@ -159,6 +166,7 @@ export default async function ToolRoute({ params }: { params: Promise<{ slug: st
           <div className="grid">
             {relevantGuides.map((g) => (
               <Link className="card" key={g.slug} href={`/guides/${g.slug}/`}>
+                <span className="tile" aria-hidden="true">{g.name.charAt(0)}</span>
                 <h3>{g.name}</h3>
                 <p>{g.description}</p>
               </Link>
