@@ -102,8 +102,8 @@ export function ToolSearch({ category, heading }: { category?: string; heading?:
   const results = useMemo(() => searchTools(pool, query, category ? 60 : 24), [pool, query, category]);
   const id = category ? `tool-search-${category}` : 'tool-search';
   return (
-    <section aria-label={heading || 'Search tools'}>
-      {heading && <h2>{heading}</h2>}
+    <section className="search-block" aria-label={heading || 'Search tools'}>
+      {heading && <h2 className="section-title">{heading}</h2>}
       <div className="field search-field">
         <label htmlFor={id}>Search free tools</label>
         <input
@@ -116,7 +116,7 @@ export function ToolSearch({ category, heading }: { category?: string; heading?:
           onFocus={() => { void loadFullIndex(); }}
         />
       </div>
-      {!query.trim() && !category && <p className="muted">Popular right now. Start typing to search all tools.</p>}
+      {!query.trim() && !category && <p className="muted search-note">Popular right now. Start typing to search all tools.</p>}
       {results.length ? (
         <div className="grid">
           {results.map((tool) => <ToolResultCard key={tool.slug} tool={tool} />)}
