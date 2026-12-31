@@ -1,0 +1,45 @@
+{
+  "name": "freefixbox",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/copy-heavy-assets.mjs && next dev",
+    "build": "node scripts/copy-heavy-assets.mjs && next build",
+    "start": "next start",
+    "validate": "node scripts/validate-registry.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --no-warnings scripts/test-tools.mjs",
+    "check": "npm run validate && npm test && npm run test:heavy && npm run typecheck && npm run build && npm run audit:a11y && npm run check:budgets",
+    "test:heavy": "node --no-warnings scripts/test-heavy.mjs",
+    "audit:a11y": "node scripts/audit-a11y.mjs",
+    "check:budgets": "node scripts/check-budgets.mjs",
+    "assets": "node scripts/generate-brand-assets.mjs"
+  },
+  "dependencies": {
+    "@neslinesli93/qpdf-wasm": "^0.3.1",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/urd": "^1.0.0",
+    "heic-decode": "^2.1.0",
+    "next": "^15.5.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "qrcode": "^1.5.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "typescript": "^5.9.0"
+  },
+  "browserslist": [
+    "chrome >= 111",
+    "edge >= 111",
+    "firefox >= 111",
+    "safari >= 16.4",
+    "not dead"
+  ]
+}
