@@ -407,6 +407,7 @@ export function PassportPhotoMaker() {
           <select id="passport-size" value={sizeId} onChange={(e) => setSizeId(e.target.value)}>
             {PASSPORT_SIZES.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
+          <span className="muted">Output: {size.width} x {size.height} px.</span>
         </div>
         <div className="field">
           <label htmlFor="passport-copies">Copies on the A4 sheet</label>

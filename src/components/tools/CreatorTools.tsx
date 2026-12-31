@@ -1,5 +1,6 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useMemo, useState } from 'react';
+import QRCode from 'qrcode';
 import { makeHashtags, makeYoutubeTitles } from '@/lib/toolLogic';
 import { whatsappQrLink, wifiQrPayload } from '@/lib/wave4Logic';
 import type { Preset } from './ImageTools';
@@ -40,29 +41,89 @@ export function YoutubeTitleGenerator() {
   );
 }
 
+/**
+ * QR preview rendered synchronously as SVG from the module matrix, so the
+ * code and the Download button are on screen on first load, including in
+ * the static HTML. The PNG is generated on click at the chosen size.
+ */
+function QrPreview({ value, size, fileName, alt, emptyText }: {
+  value: string; size: string; fileName: string; alt: string; emptyText: string;
+}) {
+  const qr = useMemo(() => {
+    if (!value) return null;
+    try {
+      const created = QRCode.create(value, { errorCorrectionLevel: 'M' });
+      const { size: modules, data } = created.modules;
+      let path = '';
+      for (let y = 0; y < modules; y += 1) {
+        let x = 0;
+        while (x < modules) {
+          if (!data[y * modules + x]) { x += 1; continue; }
+          let run = 1;
+          while (x + run < modules && data[y * modules + x + run]) run += 1;
+          path += `M${x} ${y}h${run}v1h-${run}z`;
+          x += run;
+        }
+      }
+      return { modules, path };
+    } catch {
+      return 'too-long' as const;
+    }
+  }, [value]);
+
+  const download = async () => {
+    const url = await QRCode.toDataURL(value, { width: Number(size), margin: 2, errorCorrectionLevel: 'M' });
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    link.click();
+  };
+
+  if (qr === 'too-long') {
+    return <ErrorBox message="That text is too long for one QR code. Shorten it and try again." />;
+  }
+  return (
+    <div className="qr-block">
+      {qr ? (
+        <svg
+          className="qr-preview"
+          viewBox={`-2 -2 ${qr.modules + 4} ${qr.modules + 4}`}
+          width={220}
+          height={220}
+          role="img"
+          aria-label={alt}
+        >
+          <rect x={-2} y={-2} width={qr.modules + 4} height={qr.modules + 4} fill="#ffffff" />
+          <path d={qr.path} fill="#0b2a4a" />
+        </svg>
+      ) : (
+        <div className="qr-preview qr-empty" aria-live="polite">{emptyText}</div>
+      )}
+      <div className="tool-actions">
+        <button
+          type="button"
+          className="btn"
+          disabled={!qr}
+          aria-label="Download the QR code as a PNG image"
+          onClick={() => { void download(); }}
+        >
+          Download PNG
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function QrCodeGenerator({ preset }: { preset?: Preset }) {
   const whatsappMode = preset?.mode === 'whatsapp';
   const [phone, setPhone] = useState('');
   const [message, setMessage] = useState('');
   const [text, setText] = useState('https://www.itsahmed.tech');
   const [size, setSize] = useState('512');
-  const [dataUrl, setDataUrl] = useState('');
-  const [error, setError] = useState('');
 
   const qrValue = whatsappMode
     ? (() => { try { return whatsappQrLink(phone, message); } catch { return ''; } })()
     : text.trim();
-  useEffect(() => {
-    let cancelled = false;
-    const value = qrValue;
-    if (!value) { setDataUrl(''); setError(''); return; }
-    // The QR library loads only on this page, never in the homepage bundle.
-    import('qrcode')
-      .then((QRCode) => QRCode.toDataURL(value, { width: Number(size), margin: 2, errorCorrectionLevel: 'M' }))
-      .then((url) => { if (!cancelled) { setDataUrl(url); setError(''); } })
-      .catch(() => { if (!cancelled) { setDataUrl(''); setError('That text is too long for one QR code. Shorten it and try again.'); } });
-    return () => { cancelled = true; };
-  }, [qrValue, size]);
 
   return (
     <div className="tool">
@@ -93,22 +154,18 @@ export function QrCodeGenerator({ preset }: { preset?: Preset }) {
           <option value="1024">Large, 1024 px</option>
         </select>
       </div>
-      <ErrorBox message={error} />
-      {dataUrl && (
-        <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="qr-preview" src={dataUrl} alt="QR code preview for the text you entered" width={220} height={220} />
-          <p className="muted">This QR code never expires. It holds your text directly, with no tracking link in between.</p>
-          <div className="tool-actions">
-            <a className="btn" href={dataUrl} download="freefixbox-qr.png" aria-label="Download the QR code as a PNG image">Download PNG</a>
-          </div>
-        </>
-      )}
-      <Actions copyText={qrValue} onReset={() => { setText(''); setPhone(''); setMessage(''); setSize('512'); }} />
+      <QrPreview
+        value={qrValue}
+        size={size}
+        fileName="freefixbox-qr.png"
+        alt="QR code preview for the text you entered"
+        emptyText={whatsappMode ? 'Your QR code will appear here once you add a number.' : 'Your QR code will appear here once you add a link or text.'}
+      />
+      {qrValue && <p className="muted">This QR code never expires. It holds your text directly, with no tracking link in between.</p>}
+      <Actions copyText={qrValue} copyLabel="Copy text" onReset={() => { setText(''); setPhone(''); setMessage(''); setSize('512'); }} />
     </div>
   );
 }
-
 
 export function WifiQrGenerator({ preset }: { preset?: Preset }) {
   const [ssid, setSsid] = useState('');
@@ -116,8 +173,6 @@ export function WifiQrGenerator({ preset }: { preset?: Preset }) {
   const [security, setSecurity] = useState(typeof preset?.security === 'string' ? preset.security : 'WPA');
   const [hidden, setHidden] = useState(false);
   const [size, setSize] = useState('512');
-  const [dataUrl, setDataUrl] = useState('');
-  const [error, setError] = useState('');
 
   let payload = '';
   let payloadError = '';
@@ -125,16 +180,6 @@ export function WifiQrGenerator({ preset }: { preset?: Preset }) {
     try { payload = wifiQrPayload({ ssid, password, security, hidden }); }
     catch (e) { payloadError = e instanceof Error ? e.message : 'Check the Wi-Fi details.'; }
   }
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!payload) { setDataUrl(''); return; }
-    import('qrcode')
-      .then((QRCode) => QRCode.toDataURL(payload, { width: Number(size), margin: 2, errorCorrectionLevel: 'M' }))
-      .then((url) => { if (!cancelled) { setDataUrl(url); setError(''); } })
-      .catch(() => { if (!cancelled) { setDataUrl(''); setError('That Wi-Fi name or password is too long for one QR code.'); } });
-    return () => { cancelled = true; };
-  }, [payload, size]);
 
   return (
     <div className="tool">
@@ -168,18 +213,16 @@ export function WifiQrGenerator({ preset }: { preset?: Preset }) {
         </div>
       )}
       <label className="check"><input type="checkbox" checked={hidden} onChange={(e) => setHidden(e.target.checked)} /> Hidden network (name does not show in Wi-Fi lists)</label>
-      <ErrorBox message={payloadError || error} />
-      {dataUrl && (
-        <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img className="qr-preview" src={dataUrl} alt="Wi-Fi QR code preview. Guests scan it to join the network." width={220} height={220} />
-          <p className="muted">Print it for guests or your shop counter. Scanning joins the network without typing the password.</p>
-          <div className="tool-actions">
-            <a className="btn" href={dataUrl} download="freefixbox-wifi-qr.png" aria-label="Download the Wi-Fi QR code as a PNG image">Download PNG</a>
-          </div>
-        </>
-      )}
-      <Actions copyText={payload} onReset={() => { setSsid(''); setPassword(''); setHidden(false); }} />
+      <ErrorBox message={payloadError} />
+      <QrPreview
+        value={payload}
+        size={size}
+        fileName="freefixbox-wifi-qr.png"
+        alt="Wi-Fi QR code preview. Guests scan it to join the network."
+        emptyText="Your Wi-Fi QR code will appear here once you add the network name."
+      />
+      {payload && <p className="muted">Print it for guests or your shop counter. Scanning joins the network without typing the password.</p>}
+      <Actions copyText={payload} copyLabel="Copy setup text" onReset={() => { setSsid(''); setPassword(''); setHidden(false); }} />
     </div>
   );
 }

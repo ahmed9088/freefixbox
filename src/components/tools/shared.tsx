@@ -14,7 +14,7 @@ export function CopyButton({ text, label = 'Copy result' }: { text: string; labe
         catch { setCopied(false); }
       }}
     >
-      {copied ? 'Copied' : 'Copy'}
+      {copied ? 'Copied' : label === 'Copy result' ? 'Copy' : label}
     </button>
   );
 }
@@ -37,10 +37,10 @@ export function OutputArea({ id, label, value, rows = 8 }: { id: string; label: 
   );
 }
 
-export function Actions({ copyText, onReset }: { copyText: string; onReset: () => void }) {
+export function Actions({ copyText, onReset, copyLabel }: { copyText: string; onReset: () => void; copyLabel?: string }) {
   return (
     <div className="tool-actions">
-      <CopyButton text={copyText} />
+      <CopyButton text={copyText} label={copyLabel} />
       <ResetButton onReset={onReset} />
     </div>
   );

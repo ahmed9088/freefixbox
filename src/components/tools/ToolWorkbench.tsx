@@ -6,8 +6,20 @@ import dynamic from 'next/dynamic';
 import type { ComponentType } from 'react';
 import type { Preset } from './ImageTools';
 
+export function ToolSkeleton() {
+  return (
+    <div className="tool-skeleton" aria-live="polite" aria-label="Loading the tool">
+      <span className="skeleton-line skeleton-label" />
+      <span className="skeleton-line skeleton-input" />
+      <span className="skeleton-line skeleton-input" />
+      <span className="skeleton-line skeleton-button" />
+      <span className="sr-only">Loading the tool</span>
+    </div>
+  );
+}
+
 const lazy = (load: () => Promise<ComponentType<{ preset?: Preset }>>) =>
-  dynamic(load, { loading: () => <p className="muted" aria-live="polite">Loading the tool...</p> });
+  dynamic(load, { loading: () => <ToolSkeleton /> });
 
 /** Slugs with a real, tested engine in this codebase. */
 export const LIVE_TOOL_COMPONENTS: Record<string, ComponentType<{ preset?: Preset }>> = {
