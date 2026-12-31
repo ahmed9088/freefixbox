@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { infoPages, site } from '@/content/registry';
+import { categories, infoPages, site } from '@/content/registry';
 
 export default function Footer() {
   return (
@@ -12,13 +12,27 @@ export default function Footer() {
           </p>
           <p className="muted">{site.tagline}</p>
         </div>
-        <nav aria-label="Site">
-          {infoPages.map((p) => (
-            <Link key={p.slug} href={`/${p.slug}/`}>{p.name}</Link>
-          ))}
-          <Link href="/guides/">Guides</Link>
-          <a href={site.makerUrl}>Built by Ahmed Saffar Memon</a>
-        </nav>
+        <div>
+          <h3>Tools</h3>
+          <nav aria-label="Tool categories">
+            {categories.map((c) => (
+              <Link key={c.slug} href={`/tools/${c.slug}/`}>{c.name}</Link>
+            ))}
+          </nav>
+        </div>
+        <div>
+          <h3>FreeFixBox</h3>
+          <nav aria-label="Site">
+            {infoPages.map((p) => (
+              <Link key={p.slug} href={`/${p.slug}/`}>{p.name}</Link>
+            ))}
+            <Link href="/guides/">Guides</Link>
+          </nav>
+        </div>
+      </div>
+      <div className="footer-base">
+        <span>Every tool is free. Files never leave your device.</span>
+        <a href={site.makerUrl}>Built by Ahmed Saffar Memon</a>
       </div>
     </footer>
   );

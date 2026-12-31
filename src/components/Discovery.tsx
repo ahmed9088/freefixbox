@@ -83,6 +83,7 @@ function ToolResultCard({ tool }: { tool: Tool }) {
   return (
     <div className="card tool-result">
       <Link href={`/tools/${tool.slug}/`}>
+        <span className="tile" aria-hidden="true">{tool.name.charAt(0)}</span>
         <h3>{tool.name}</h3>
         <p>{tool.description}</p>
         {tool.status !== 'live' && <span className="card-status">In testing</span>}
@@ -106,7 +107,11 @@ export function ToolSearch({ category, heading }: { category?: string; heading?:
       {heading && <h2 className="section-title">{heading}</h2>}
       <div className="field search-field">
         <label htmlFor={id}>Search free tools</label>
-        <input
+        <div className="search-wrap">
+          <span className="search-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.8-3.8" /></svg>
+          </span>
+          <input
           id={id}
           type="search"
           value={query}
@@ -114,7 +119,8 @@ export function ToolSearch({ category, heading }: { category?: string; heading?:
           placeholder="Try: compress photo, lock pdf, iphone photo, 100kb"
           autoComplete="off"
           onFocus={() => { void loadFullIndex(); }}
-        />
+          />
+        </div>
       </div>
       {!query.trim() && !category && <p className="muted search-note">Popular right now. Start typing to search all tools.</p>}
       {results.length ? (
