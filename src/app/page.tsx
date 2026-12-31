@@ -11,10 +11,21 @@ export default function Home() {
     <>
       <section className="hero">
         <h1>Open the box. Fix it free.</h1>
-        <p>{site.tagline}</p>
-        <p className="muted">
-          {live.length} free tools, {livePresets.length} ready-made presets and {liveGuides.length} guides.
-          Everything runs in your browser, so your files never leave your device.
+        <p className="hero-tagline">{site.tagline}</p>
+        <p className="hero-counts">
+          {live.length} free tools · {livePresets.length} ready-made presets · {liveGuides.length} guides
+        </p>
+        <p className="hero-quick">
+          Most used:{' '}
+          <Link href="/tools/compress-image-to-exact-size/">photo to exact KB</Link>
+          {' · '}
+          <Link href="/tools/merge-pdf/">merge PDF</Link>
+          {' · '}
+          <Link href="/tools/heic-to-jpg/">HEIC to JPG</Link>
+          {' · '}
+          <Link href="/tools/passport-photo-maker/">passport photo</Link>
+          {' · '}
+          <Link href="/tools/image-to-text/">image to text</Link>
         </p>
       </section>
 
@@ -22,7 +33,7 @@ export default function Home() {
       <SavedTools />
       <AdSlot />
 
-      <h2>Categories</h2>
+      <h2 className="section-title">Categories</h2>
       <div className="grid">
         {categories.map((c) => {
           const count = live.filter((t) => t.category === c.slug).length;
