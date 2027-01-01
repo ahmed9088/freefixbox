@@ -73,7 +73,7 @@ export function findReplace(text = '', find = '', replace = '', { caseSensitive 
     pattern = new RegExp(escaped, caseSensitive ? 'g' : 'gi');
   }
   const matches = (text.match(pattern) || []).length;
-  return { text: text.replace(pattern, replace), matches };
+  return { text: regex ? text.replace(pattern, replace) : text.replace(pattern, () => replace), matches };
 }
 
 export function extractContacts(text = '') {
@@ -431,12 +431,18 @@ export function dateDifference(fromValue, toValue) {
   if (!fromValue || Number.isNaN(from.getTime())) fail('Choose the first date.');
   if (!toValue || Number.isNaN(to.getTime())) fail('Choose the second date.');
   const days = Math.round(Math.abs(to - from) / 86400000);
-  let years = Math.abs(to.getUTCFullYear() - from.getUTCFullYear());
-  let months = Math.abs(to.getUTCMonth() - from.getUTCMonth());
-  if ((to > from && to.getUTCDate() < from.getUTCDate()) || (to < from && from.getUTCDate() < to.getUTCDate())) {
-    months = months === 0 ? 11 : months - 1;
-    if (months === 11) years = Math.max(0, years - 1);
-  }
+  const [start, end] = to >= from ? [from, to] : [to, from];
+  let monthsTotal = (end.getUTCFullYear() - start.getUTCFullYear()) * 12 + (end.getUTCMonth() - start.getUTCMonth());
+  // Anchor date: start + monthsTotal months, clamping day to month length.
+  const anchor = (m) => {
+    const y = start.getUTCFullYear() + Math.floor((start.getUTCMonth() + m) / 12);
+    const mo = (start.getUTCMonth() + m) % 12;
+    const lastDay = new Date(Date.UTC(y, mo + 1, 0)).getUTCDate();
+    return Date.UTC(y, mo, Math.min(start.getUTCDate(), lastDay));
+  };
+  if (anchor(monthsTotal) > end.getTime()) monthsTotal -= 1;
+  const years = Math.floor(monthsTotal / 12);
+  const months = monthsTotal % 12;
   return { days, weeks: Math.floor(days / 7), extraDays: days % 7, years, months, direction: to >= from ? 'later' : 'earlier' };
 }
 
@@ -466,8 +472,9 @@ export function convertFileSize(value, from, to) {
 /* ---------------- Creator ---------------- */
 
 export function whatsappLink(phone = '', message = '') {
-  const digits = String(phone).replace(/[^\d]/g, '');
-  if (digits.length < 7 || digits.length > 15) fail('Enter the full number with country code, for example 923001234567.');
+  let digits = String(phone).replace(/[^\d]/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('0') || digits.length < 10 || digits.length > 15) fail('Enter the full number with country code, for example +92 300 1234567. Local numbers starting with 0 will not work.');
   return `https://wa.me/${digits}${message.trim() ? `?text=${encodeURIComponent(message.trim())}` : ''}`;
 }
 

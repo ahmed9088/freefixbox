@@ -34,7 +34,7 @@ export function convertCase(text = '', mode = 'sentence') {
   switch (mode) {
     case 'upper': return text.toUpperCase();
     case 'lower': return text.toLowerCase();
-    case 'title': return text.toLowerCase().replace(/\b[\p{L}\p{N}]/gu, (c) => c.toUpperCase());
+    case 'title': return text.toLowerCase().replace(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu, (w) => w.charAt(0).toUpperCase() + w.slice(1));
     case 'sentence': return text.toLowerCase().replace(/(^\s*[\p{L}])|([.!?]\s+[\p{L}])/gu, (m) => m.toUpperCase());
     case 'camel': return text.toLowerCase().replace(/[^a-z0-9]+(.)/gi, (_, c) => c.toUpperCase()).replace(/^[A-Z]/, (c) => c.toLowerCase());
     case 'pascal': return text.toLowerCase().replace(/(^|[^a-z0-9]+)(.)/gi, (_, _s, c) => c.toUpperCase());
@@ -66,10 +66,10 @@ export function dedupeLines(text = '', { caseSensitive = false, trim = true, rem
 }
 
 const LOREM = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua enim ad minim veniam quis nostrud exercitation ullamco laboris nisi aliquip ex ea commodo consequat'.split(' ');
-export function loremIpsum(paragraphs = 3, sentencesPerParagraph = 4) {
+export function loremIpsum(paragraphs = 3, sentencesPerParagraph = 4, seedValue) {
   const p = Math.min(20, Math.max(1, Math.floor(num(paragraphs, 'paragraphs'))));
   const s = Math.min(12, Math.max(1, Math.floor(num(sentencesPerParagraph, 'sentences per paragraph'))));
-  let seed = 42; const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  let seed = Number.isFinite(seedValue) ? Math.floor(Math.abs(seedValue)) % 2147483648 : Math.floor(Math.random() * 2147483647) + 1; const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
   const sentence = () => {
     const count = 6 + Math.floor(rand() * 9);
     const words = Array.from({ length: count }, () => LOREM[Math.floor(rand() * LOREM.length)]);
@@ -133,7 +133,7 @@ export function timestampToDate(value) {
   const raw = String(value).trim();
   if (raw === '') fail('Enter a Unix timestamp, for example 1735689600.');
   const n = num(raw, 'timestamp');
-  const ms = Math.abs(n) < 1e12 ? n * 1000 : n; // seconds vs milliseconds
+  const ms = Math.abs(n) < 1e11 ? n * 1000 : n; // seconds vs milliseconds (12-digit values are ms, incl. pre-2001)
   const date = new Date(ms);
   if (Number.isNaN(date.getTime())) fail('That timestamp is out of range.');
   return { iso: date.toISOString(), local: date.toLocaleString(), utc: date.toUTCString(), seconds: Math.floor(ms / 1000), milliseconds: ms };

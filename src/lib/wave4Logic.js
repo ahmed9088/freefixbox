@@ -280,9 +280,10 @@ export function wifiQrPayload({ ssid, password = '', security = 'WPA', hidden = 
 }
 
 export function whatsappQrLink(phone, message = '') {
-  const digits = String(phone || '').replace(/\D/g, '');
-  if (digits.length < 10 || digits.length > 15) {
-    throw new Error('Type the WhatsApp number with country code, for example +92 300 1234567.');
+  let digits = String(phone || '').replace(/\D/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('0') || digits.length < 10 || digits.length > 15) {
+    throw new Error('Type the WhatsApp number with country code, for example +92 300 1234567. Local numbers starting with 0 will not work.');
   }
   return `https://wa.me/${digits}${message.trim() ? `?text=${encodeURIComponent(message.trim())}` : ''}`;
 }

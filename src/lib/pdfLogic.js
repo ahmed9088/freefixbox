@@ -13,6 +13,13 @@ async function load(bytes, label = 'This file') {
   }
 }
 
+function assertPdfText(font, label, what) {
+  try { font.widthOfTextAtSize(label, 12); }
+  catch {
+    throw new Error(`The ${what} text uses characters the built-in PDF font cannot draw, such as Urdu or Arabic script. Use English letters, or draw your signature instead.`);
+  }
+}
+
 export async function pdfPageCount(bytes) {
   const doc = await load(bytes);
   return doc.getPageCount();
@@ -71,6 +78,7 @@ export async function signPdf(bytes, { pngBytes = null, text = '', pageIndex = 0
   } else {
     const font = await doc.embedFont(StandardFonts.TimesRomanItalic);
     const label = String(text).trim().slice(0, 60);
+    assertPdfText(font, label, 'signature');
     let size = 28;
     while (size > 10 && font.widthOfTextAtSize(label, size) > boxWidth) size -= 2;
     page.drawText(label, { x: left, y: bottom, size, font, color: rgb(0.04, 0.16, 0.29) });
@@ -169,6 +177,7 @@ export async function addPdfWatermark(bytes, { text, opacity = 0.18, angle = 45,
   if (!label) throw new Error('Type the watermark text first, for example DRAFT or your name.');
   const doc = await load(bytes);
   const font = await doc.embedFont(StandardFonts.HelveticaBold);
+  assertPdfText(font, label, 'watermark');
   for (const i of pickPages(doc, indices)) {
     const page = doc.getPage(i);
     const { width, height } = page.getSize();
@@ -214,10 +223,14 @@ export async function cropPdfPages(bytes, { margins, indices = null } = {}) {
   const doc = await load(bytes);
   for (const i of pickPages(doc, indices)) {
     const page = doc.getPage(i);
-    const { width, height } = page.getSize();
-    const m = validateCropMargins(width, height, margins || {});
-    page.setCropBox(m.left, m.bottom, width - m.left - m.right, height - m.top - m.bottom);
-    page.setMediaBox(m.left, m.bottom, width - m.left - m.right, height - m.top - m.bottom);
+    const crop = page.getCropBox();
+    const m = validateCropMargins(crop.width, crop.height, margins || {});
+    const x = crop.x + m.left;
+    const y = crop.y + m.bottom;
+    const w = crop.width - m.left - m.right;
+    const h = crop.height - m.top - m.bottom;
+    page.setCropBox(x, y, w, h);
+    page.setMediaBox(x, y, w, h);
   }
   return doc.save({ useObjectStreams: true });
 }

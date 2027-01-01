@@ -407,13 +407,13 @@ export function attendance({ attended, total, target = 75 } = {}) {
   if (t <= 0) throw new Error('Total classes must be more than zero.');
   if (a < 0 || a > t) throw new Error('Attended classes cannot be more than total classes.');
   if (goal <= 0 || goal >= 100) throw new Error('Target must be between 1 and 99 percent.');
+  if (!Number.isInteger(a) || !Number.isInteger(t)) throw new Error('Classes attended and total classes must be whole numbers.');
   const percent = round2((a / t) * 100);
   const ratio = goal / 100;
-  let classesNeeded = 0;
-  if (percent < goal) classesNeeded = Math.ceil((ratio * t - a) / (1 - ratio));
-  let canMiss = 0;
-  if (percent >= goal) canMiss = Math.floor(a / ratio - t);
-  return { percent, target: goal, classesNeeded, canMiss, onTrack: percent >= goal };
+  const onTrack = a / t >= ratio - 1e-12;
+  const classesNeeded = onTrack ? 0 : Math.max(0, Math.ceil((ratio * t - a) / (1 - ratio) - 1e-9));
+  const canMiss = onTrack ? Math.max(0, Math.floor(a / ratio - t + 1e-9)) : 0;
+  return { percent, target: goal, classesNeeded, canMiss, onTrack };
 }
 
 /* ---------------- Grade calculator ---------------- */
@@ -566,7 +566,7 @@ export function scanEnhancePixels(data, width, height, { mode = 'grayscale', con
   for (let i = 0; i < data.length; i += 4) {
     const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
     let v = factor * (gray - 128) + 128;
-    if (mode === 'bw') v = gray >= threshold ? 255 : 0;
+    if (mode === 'bw') v = v >= threshold ? 255 : 0; // contrast-adjusted value, so the contrast slider works in B&W too
     else if (mode === 'colour') {
       for (let c = 0; c < 3; c += 1) out[i + c] = factor * (data[i + c] - 128) + 128;
       out[i + 3] = 255;
@@ -657,14 +657,29 @@ export function dataUrlInfo(input) {
   const raw = String(input || '').trim();
   if (!raw) throw new Error('Paste a Base64 string or data URL first.');
   const match = raw.match(/^data:([^;,]+)?(;base64)?,([\s\S]*)$/);
-  const mime = match?.[1] || 'image/png';
+  let mime = match?.[1] || '';
   const base64 = (match ? match[3] : raw).replace(/\s/g, '');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64) || base64.length % 4 === 1) {
     throw new Error('That is not valid Base64. Check for missing or extra characters.');
   }
+  let binary;
+  try { binary = atob(base64); } catch { throw new Error('That is not valid Base64. Check for missing or extra characters.'); }
+  const head = [...binary.slice(0, 16)].map((c) => c.charCodeAt(0));
+  const starts = (...bytes) => bytes.every((b, i) => head[i] === b);
+  const textHead = binary.slice(0, 256).trimStart().toLowerCase();
+  let detected = '';
+  if (starts(0x89, 0x50, 0x4e, 0x47)) detected = 'image/png';
+  else if (starts(0xff, 0xd8, 0xff)) detected = 'image/jpeg';
+  else if (textHead.startsWith('gif87a') || textHead.startsWith('gif89a')) detected = 'image/gif';
+  else if (textHead.startsWith('riff') && binary.slice(8, 12) === 'WEBP') detected = 'image/webp';
+  else if (textHead.startsWith('<svg') || (textHead.startsWith('<?xml') && textHead.includes('<svg'))) detected = 'image/svg+xml';
+  else if (starts(0x42, 0x4d)) detected = 'image/bmp';
+  if (!detected) throw new Error('That Base64 does not look like an image (PNG, JPG, GIF, WebP, SVG or BMP). Check you copied the whole image string.');
+  if (mime && !mime.startsWith('image/')) throw new Error('That data URL is not an image. Paste an image Base64 string instead.');
+  mime = detected;
   const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0;
   const size = Math.floor((base64.length * 3) / 4) - padding;
-  const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg' }[mime] || 'bin';
+  const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/svg+xml': 'svg', 'image/bmp': 'bmp' }[mime];
   return { mime, base64, size, extension, dataUrl: `data:${mime};base64,${base64}` };
 }
 
@@ -685,15 +700,85 @@ export function minifyCss(css) {
 export function minifyJs(js) {
   const input = String(js || '');
   if (!input.trim()) throw new Error('Paste some JavaScript first.');
-  const strings = [];
-  let s = input.replace(/`(?:[^`\\]|\\.)*`|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g,
-    (m) => { strings.push(m); return `\u0001${strings.length - 1}\u0002`; });
-  s = s.replace(/\/\*[\s\S]*?\*\//g, ' ');
-  s = s.replace(/(^|[^:])\/\/[^\n]*/g, '$1');
-  s = s.replace(/\s+/g, ' ');
-  s = s.replace(/\s*([{}();,=<>+\-*/%&|!?:])\s*/g, '$1');
-  s = s.replace(/;}/g, '}').trim();
-  s = s.replace(/\u0001(\d+)\u0002/g, (_, i) => strings[Number(i)]);
+  // Small tokenizer so strings, regex literals and ASI newlines survive.
+  const tokens = [];
+  let i = 0; let pendingNewline = false;
+  const regexAllowedAfterWord = new Set(['return', 'typeof', 'case', 'delete', 'void', 'in', 'instanceof', 'new', 'do', 'else', 'yield', 'await', 'throw']);
+  const push = (type, value) => { tokens.push({ type, value, newlineBefore: pendingNewline }); pendingNewline = false; };
+  while (i < input.length) {
+    const ch = input[i];
+    if (/\s/.test(ch)) { if (ch === '\n') pendingNewline = true; i += 1; continue; }
+    if (ch === '/' && input[i + 1] === '/') { while (i < input.length && input[i] !== '\n') i += 1; continue; }
+    if (ch === '/' && input[i + 1] === '*') {
+      const end = input.indexOf('*/', i + 2);
+      const body = input.slice(i, end === -1 ? input.length : end + 2);
+      if (body.includes('\n')) pendingNewline = true;
+      i = end === -1 ? input.length : end + 2; continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let j = i + 1;
+      while (j < input.length) {
+        if (input[j] === '\\') { j += 2; continue; }
+        if (input[j] === ch) { j += 1; break; }
+        if (ch !== '`' && input[j] === '\n') break;
+        j += 1;
+      }
+      push('string', input.slice(i, j)); i = j; continue;
+    }
+    const prev = tokens[tokens.length - 1];
+    const regexAllowed = !prev
+      || (prev.type === 'word' && regexAllowedAfterWord.has(prev.value))
+      || (prev.type === 'punct' && ![')', ']', '}', '++', '--'].includes(prev.value));
+    if (ch === '/' && regexAllowed) {
+      let j = i + 1; let inClass = false; let closed = false;
+      while (j < input.length) {
+        const c = input[j];
+        if (c === '\\') { j += 2; continue; }
+        if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        else if (c === '/' && !inClass) { closed = true; j += 1; break; }
+        else if (c === '\n') break;
+        j += 1;
+      }
+      if (closed) {
+        while (j < input.length && /[a-z]/i.test(input[j])) j += 1;
+        push('regex', input.slice(i, j)); i = j; continue;
+      }
+    }
+    const word = input.slice(i).match(/^[A-Za-z_$][A-Za-z0-9_$]*/);
+    if (word) { push('word', word[0]); i += word[0].length; continue; }
+    const number = input.slice(i).match(/^(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|(?:\d[\d_]*)?\.\d[\d_]*(?:[eE][+-]?\d+)?|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)n?/);
+    if (number && /[0-9.]/.test(ch)) { push('number', number[0]); i += number[0].length; continue; }
+    const punct = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '&&=', '||=', '??=', '>>>', '=>', '++', '--', '&&', '||', '??', '?.', '**', '<<', '>>', '<=', '>=', '==', '!=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^='].find((op) => input.startsWith(op, i)) || ch;
+    push('punct', punct); i += punct.length;
+  }
+  const canEnd = (tok) => tok && (['word', 'number', 'string', 'regex'].includes(tok.type) || [')', ']', '}', '++', '--'].includes(tok.value));
+  const continuation = new Set(['.', ',', ')', ']', '}', ';', ':', '?', '?.', '(', '[', '`']);
+  let out = '';
+  for (let k = 0; k < tokens.length; k += 1) {
+    const tok = tokens[k]; const prev = tokens[k - 1];
+    if (prev) {
+      const asiKeyword = prev.type === 'word' && ['return', 'throw', 'break', 'continue', 'yield'].includes(prev.value);
+      const hazard = tok.newlineBefore && canEnd(prev)
+        && (asiKeyword || (!continuation.has(tok.value) && tok.type !== 'punct' || ['(', '[', '`', '+', '-', '/', '++', '--'].includes(tok.value) || tok.type === 'regex'));
+      if (tok.newlineBefore && asiKeyword) out += '\n';
+      else if (hazard && !['else', 'catch', 'finally', 'while'].includes(tok.value)) out += '\n';
+      else {
+        const wordLike = (x) => ['word', 'number'].includes(x.type);
+        const needSpace = (wordLike(prev) && (wordLike(tok) || tok.type === 'regex'))
+          || (prev.type === 'regex' && wordLike(tok))
+          || (prev.value.endsWith('+') && tok.value.startsWith('+'))
+          || (prev.value.endsWith('-') && tok.value.startsWith('-'))
+          || (prev.value.endsWith('/') && (tok.value.startsWith('/') || tok.value.startsWith('*')))
+          || (prev.type === 'number' && tok.value === '.')
+          || (prev.value === '?' && tok.type === 'number' && tok.value.startsWith('.'))
+          || (prev.value === '<' && tok.value === '!');
+        if (needSpace) out += ' ';
+      }
+    }
+    out += tok.value;
+  }
+  const s = out.replace(/;}/g, '}').trim();
   return { js: s, originalSize: input.length, minifiedSize: s.length, savingPercent: round2((1 - s.length / input.length) * 100) };
 }
 
