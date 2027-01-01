@@ -139,8 +139,8 @@ main { max-width: var(--width); margin: 0 auto; padding: 40px 24px 72px; }
   position: absolute; left: 18px; top: 50%; transform: translateY(-50%);
   color: var(--faint); display: grid; place-items: center; pointer-events: none;
 }
-.search-field input {
-  width: 100%; font-size: 17.5px; padding: 17px 20px 17px 50px; border-radius: var(--radius);
+.search-field .search-wrap input {
+  width: 100%; font-size: 17.5px; padding: 17px 20px 17px 52px; border-radius: var(--radius);
   border: 1.5px solid var(--border-strong); background: var(--white); color: var(--navy);
   box-shadow: var(--shadow-card); font-family: inherit;
   transition: border-color 120ms ease, box-shadow 120ms ease;
@@ -360,7 +360,7 @@ canvas.tool-preview { cursor: crosshair; }
 @media (max-width: 480px) {
   .trust-row { grid-template-columns: 1fr; }
   .footer-inner { grid-template-columns: 1fr; }
-  .search-field input { font-size: 16px; padding: 15px 16px 15px 46px; }
+  .search-field .search-wrap input { font-size: 16px; padding: 15px 16px 15px 48px; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
