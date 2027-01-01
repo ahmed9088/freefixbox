@@ -2,7 +2,7 @@ export function countText(text?: string): { words: number; characters: number; c
 export function convertCase(text: string, mode: string): string;
 export function slugify(text?: string): string;
 export function dedupeLines(text: string, options?: { caseSensitive?: boolean; trim?: boolean; removeEmpty?: boolean }): { text: string; kept: number; removed: number };
-export function loremIpsum(paragraphs?: number, sentencesPerParagraph?: number): string;
+export function loremIpsum(paragraphs?: number, sentencesPerParagraph?: number, seedValue?: number): string;
 export function formatJson(text: string, indent?: number): string;
 export function base64Encode(text?: string): string;
 export function base64Decode(text?: string): string;
