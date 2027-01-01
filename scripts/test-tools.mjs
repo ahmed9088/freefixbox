@@ -776,5 +776,41 @@ check('solid background removal on a synthetic product photo', () => {
   throws(() => S.removeSolidBackground(data, 3, 3, { target: { r: 0, g: 0, b: 0 } }), /could not be read/);
 });
 
+check('audit regression fixes', () => {
+  assert.equal(L.convertCase("don't stop it's fine", 'title'), "Don't Stop It's Fine");
+  assert.notEqual(L.loremIpsum(2, 3, 1), L.loremIpsum(2, 3, 2));
+  assert.equal(L.timestampToDate('946684800000').iso, '2000-01-01T00:00:00.000Z');
+  assert.deepEqual(
+    (({ years, months }) => ({ years, months }))(M.dateDifference('2025-06-15', '2027-01-10')),
+    { years: 1, months: 6 });
+  assert.equal(M.findReplace('price is x', 'price', '$100 $& $$').text, '$100 $& $$ is x');
+  assert.equal(M.whatsappLink('0092 300 1234567'), 'https://wa.me/923001234567');
+  throws(() => M.whatsappLink('0300 1234567'), /country code/);
+  assert.equal(W.whatsappQrLink('00923001234567'), 'https://wa.me/923001234567');
+  throws(() => W.whatsappQrLink('03001234567'), /country code/);
+  const att = V.attendance({ attended: 2, total: 3, target: 66.67 });
+  assert.equal(att.onTrack, false); assert.equal(att.canMiss, 0); assert.ok(att.classesNeeded >= 1);
+  assert.equal(V.minifyJs('let c = a + +b;').js, 'let c=a+ +b;');
+  assert.equal(V.minifyJs('const r = /a + b/;').js, 'const r=/a + b/;');
+  assert.match(V.minifyJs('function f() { return\n42; }').js, /return\n42/);
+  const bwLow = V.scanEnhancePixels(new Uint8ClampedArray([150, 150, 150, 255]), 1, 1, { mode: 'bw', contrast: 0, threshold: 170 });
+  const bwHigh = V.scanEnhancePixels(new Uint8ClampedArray([150, 150, 150, 255]), 1, 1, { mode: 'bw', contrast: 100, threshold: 170 });
+  assert.notEqual(bwLow[0], bwHigh[0]);
+  throws(() => V.dataUrlInfo('data:text/html;base64,PGh0bWw+'), /not an image|does not look like an image/);
+  throws(() => V.dataUrlInfo('AAAA'), /does not look like an image/);
+});
+
+await checkAsync('audit regression pdf crop origin and urdu text', async () => {
+  const doc = await makePdf(1);
+  const once = await P.cropPdfPages(doc, { margins: { left: 40, right: 40, top: 30, bottom: 30 } });
+  const twice = await P.cropPdfPages(once, { margins: { left: 40, right: 40, top: 30, bottom: 30 } });
+  const loaded = await PDFDocument.load(twice);
+  assert.equal(Math.round(loaded.getPage(0).getCropBox().x), 80);
+  assert.equal(Math.round(loaded.getPage(0).getCropBox().width), 240);
+  await assert.rejects(() => P.signPdf(doc, { text: 'احمد' }), /cannot draw/);
+  await assert.rejects(() => P.addPdfWatermark(doc, { text: 'مسودہ' }), /cannot draw/);
+});
+
+
 console.log(`\nAll ${passed} tool logic tests passed.`);
 
