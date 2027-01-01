@@ -360,16 +360,22 @@ export function BlurImage() {
           const region = regionRect(image.width, image.height, x, y, w, h);
           const { canvas, ctx } = makeCanvas(image.width, image.height);
           ctx.drawImage(image.bitmap, 0, 0);
+          let effect: 'blur' | 'pixelate' = mode;
           if (mode === 'blur') {
             const pad = strength * 2;
             const patch = makeCanvas(region.width + pad * 2, region.height + pad * 2);
             patch.ctx.filter = `blur(${strength}px)`;
+            if (!patch.ctx.filter || patch.ctx.filter === 'none') {
+              effect = 'pixelate'; // Safari < 18 has no canvas filter; never leave the area readable
+            } else {
             patch.ctx.drawImage(image.bitmap, region.x - pad, region.y - pad, region.width + pad * 2, region.height + pad * 2, 0, 0, patch.canvas.width, patch.canvas.height);
             ctx.save();
             ctx.beginPath(); ctx.rect(region.x, region.y, region.width, region.height); ctx.clip();
             ctx.drawImage(patch.canvas, region.x - pad, region.y - pad);
             ctx.restore();
-          } else {
+            }
+          }
+          if (effect === 'pixelate') {
             const smallW = Math.max(2, Math.round(region.width / strength));
             const smallH = Math.max(2, Math.round(region.height / strength));
             const small = makeCanvas(smallW, smallH);
@@ -378,7 +384,7 @@ export function BlurImage() {
             ctx.drawImage(small.canvas, region.x, region.y, region.width, region.height);
           }
           const blob = await canvasToBlob(canvas, 'jpg', 0.92);
-          setResults([{ name: downloadName(items[0].file.name, mode === 'blur' ? 'blurred' : 'pixelated', 'jpg'), blob, note: `${mode === 'blur' ? 'Blurred' : 'Pixelated'} area ${region.width} x ${region.height} px, ${formatBytes(blob.size)}` }]);
+          setResults([{ name: downloadName(items[0].file.name, effect === 'blur' ? 'blurred' : 'pixelated', 'jpg'), blob, note: `${effect === 'blur' ? 'Blurred' : mode === 'blur' ? 'Pixelated (this browser cannot blur, so the area was pixelated instead)' : 'Pixelated'} area ${region.width} x ${region.height} px, ${formatBytes(blob.size)}` }]);
           image.bitmap.close();
         })}>
         {busy ? 'Working...' : mode === 'blur' ? 'Blur this area' : 'Pixelate this area'}

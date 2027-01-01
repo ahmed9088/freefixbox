@@ -72,7 +72,7 @@ function QrPreview({ value, size, fileName, alt, emptyText }: {
   }, [value]);
 
   const download = async () => {
-    const url = await QRCode.toDataURL(value, { width: Number(size), margin: 2, errorCorrectionLevel: 'M' });
+    const url = await QRCode.toDataURL(value, { width: Number(size), margin: 4, errorCorrectionLevel: 'M' });
     const link = document.createElement('a');
     link.href = url;
     link.download = fileName;
@@ -87,13 +87,13 @@ function QrPreview({ value, size, fileName, alt, emptyText }: {
       {qr ? (
         <svg
           className="qr-preview"
-          viewBox={`-2 -2 ${qr.modules + 4} ${qr.modules + 4}`}
+          viewBox={`-4 -4 ${qr.modules + 8} ${qr.modules + 8}`}
           width={220}
           height={220}
           role="img"
           aria-label={alt}
         >
-          <rect x={-2} y={-2} width={qr.modules + 4} height={qr.modules + 4} fill="#ffffff" />
+          <rect x={-4} y={-4} width={qr.modules + 8} height={qr.modules + 8} fill="#ffffff" />
           <path d={qr.path} fill="#0b2a4a" />
         </svg>
       ) : (

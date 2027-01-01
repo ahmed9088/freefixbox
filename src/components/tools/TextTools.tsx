@@ -90,7 +90,8 @@ export function LoremIpsumGenerator() {
   const [paragraphs, setParagraphs] = useState('3');
   const [sentences, setSentences] = useState('4');
   const [nonce, setNonce] = useState(0);
-  const [result, error] = attempt(() => { void nonce; return loremIpsum(Number(paragraphs), Number(sentences)); });
+  const [seedBase] = useState(() => Math.floor(Math.random() * 1000000000));
+  const [result, error] = attempt(() => loremIpsum(Number(paragraphs), Number(sentences), seedBase + nonce * 7919));
   return (
     <div className="tool">
       <div className="field-row">

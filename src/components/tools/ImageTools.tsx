@@ -56,11 +56,13 @@ export function ImageCompressor() {
           for (const { file } of items) {
             const image = await loadImage(file);
             const encoded = await encodeAt(image, format, quality / 100, 1);
-            const saved = file.size ? Math.max(0, Math.round((1 - encoded.size / file.size) * 100)) : 0;
+            const saved = file.size ? Math.round((1 - encoded.size / file.size) * 100) : 0;
+            const sizeNote = saved > 0 ? `${saved}% smaller` : saved < 0 ? `${Math.abs(saved)}% larger, try JPG or lower quality` : 'same size';
+            const pngNote = format === 'png' ? '. PNG is lossless, so the quality slider does not change it' : '';
             out.push({
               name: downloadName(file.name, 'compressed', format),
               blob: encoded.blob,
-              note: `${formatBytes(file.size)} to ${formatBytes(encoded.size)} (${saved}% smaller)`,
+              note: `${formatBytes(file.size)} to ${formatBytes(encoded.size)} (${sizeNote})${pngNote}`,
             });
             image.bitmap.close();
           }

@@ -197,7 +197,11 @@ export function ExtractImagesFromPdf() {
                 if (!img) {
                   img = await new Promise<PdfEmbeddedImage | null>((resolve) => {
                     const timer = setTimeout(() => resolve(null), 8000);
-                    page.objs.get(ref.name, (value: PdfEmbeddedImage) => { clearTimeout(timer); resolve(value); });
+                    const done = (value: PdfEmbeddedImage) => { clearTimeout(timer); resolve(value); };
+                    // Images reused across pages live in commonObjs under a g_ ref.
+                    const store = ref.name.startsWith('g_') ? page.commonObjs : page.objs;
+                    try { store.get(ref.name, done); }
+                    catch { try { page.objs.get(ref.name, done); } catch { clearTimeout(timer); resolve(null); } }
                   });
                 }
                 if (!img || !img.width || !img.height || img.width < 8 || img.height < 8) { skipped += 1; continue; }

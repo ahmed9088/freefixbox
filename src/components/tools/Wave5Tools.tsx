@@ -765,7 +765,7 @@ export function TextToSpeech() {
 
 interface SpeechRecognitionLike {
   lang: string; interimResults: boolean; continuous: boolean;
-  onresult: ((event: { results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> }) => void) | null;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<{ 0: { transcript: string }; isFinal: boolean }> }) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void; stop: () => void;
@@ -796,7 +796,7 @@ export function VoiceNotes() {
     recognition.continuous = true;
     recognition.onresult = (event) => {
       let added = '';
-      for (let i = 0; i < event.results.length; i += 1) {
+      for (let i = event.resultIndex || 0; i < event.results.length; i += 1) {
         if (event.results[i].isFinal) added += `${event.results[i][0].transcript.trim()} `;
       }
       if (added) setText((prev) => (prev ? `${prev} ${added.trim()}` : added.trim()));
