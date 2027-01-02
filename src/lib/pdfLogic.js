@@ -60,34 +60,39 @@ export async function organizePdf(bytes, order) {
  * certified digital signature, and the UI labels it that way.
  * position: x and y are fractions (0-1) of the page size from the bottom-left.
  */
-export async function signPdf(bytes, { pngBytes = null, text = '', pageIndex = 0, x = 0.55, y = 0.08, widthFraction = 0.35 } = {}) {
-  if (!pngBytes && !String(text).trim()) throw new Error('Draw your signature or type your name first.');
+export async function signPdf(bytes, { pngBytes = null, jpgBytes = null, text = '', pageIndex = 0, allPages = false, x = 0.55, y = 0.08, widthFraction = 0.35 } = {}) {
+  if (!pngBytes && !jpgBytes && !String(text).trim()) throw new Error('Draw your signature or type your name first.');
   const doc = await load(bytes);
   const total = doc.getPageCount();
   if (pageIndex < 0 || pageIndex >= total) throw new Error(`Choose a page between 1 and ${total}.`);
-  const page = doc.getPage(pageIndex);
+  const targets = allPages ? doc.getPages() : [doc.getPage(pageIndex)];
+  let embedded = null;
+  if (pngBytes || jpgBytes) {
+    try { embedded = pngBytes ? await doc.embedPng(pngBytes) : await doc.embedJpg(jpgBytes); }
+    catch { throw new Error('The signature image could not be read. Use a JPG or PNG signature image.'); }
+  }
+  const font = embedded ? null : await doc.embedFont(StandardFonts.TimesRomanItalic);
+  for (const page of targets) {
   const { width, height } = page.getSize();
   const boxWidth = width * Math.min(0.9, Math.max(0.1, widthFraction));
   const left = Math.min(width - boxWidth, Math.max(0, x * width));
   const bottom = Math.min(height - 20, Math.max(0, y * height));
-  if (pngBytes) {
-    let image;
-    try { image = await doc.embedPng(pngBytes); } catch { throw new Error('The signature drawing could not be read. Please draw it again.'); }
-    const ratio = image.height / image.width;
-    page.drawImage(image, { x: left, y: bottom, width: boxWidth, height: boxWidth * ratio });
+  if (embedded) {
+    const ratio = embedded.height / embedded.width;
+    page.drawImage(embedded, { x: left, y: bottom, width: boxWidth, height: boxWidth * ratio });
   } else {
-    const font = await doc.embedFont(StandardFonts.TimesRomanItalic);
     const label = String(text).trim().slice(0, 60);
     assertPdfText(font, label, 'signature');
     let size = 28;
     while (size > 10 && font.widthOfTextAtSize(label, size) > boxWidth) size -= 2;
     page.drawText(label, { x: left, y: bottom, size, font, color: rgb(0.04, 0.16, 0.29) });
   }
+  }
   return doc.save({ useObjectStreams: true });
 }
 
 /** images: [{ bytes, type: 'jpg' | 'png' }]. One image per page, fitted with a small margin. */
-export async function imagesToPdf(images, { pageSize = 'a4', margin = 36 } = {}) {
+export async function imagesToPdf(images, { pageSize = 'a4', margin = 36, orientation = 'auto', fit = 'fit' } = {}) {
   if (!images.length) throw new Error('Add at least one image.');
   const doc = await PDFDocument.create();
   for (const item of images) {
@@ -101,9 +106,14 @@ export async function imagesToPdf(images, { pageSize = 'a4', margin = 36 } = {})
       const page = doc.addPage([image.width, image.height]);
       page.drawImage(image, { x: 0, y: 0, width: image.width, height: image.height });
     } else {
-      const [pw, ph] = pageSize === 'letter' ? [612, 792] : [595.28, 841.89];
+      let [pw, ph] = pageSize === 'letter' ? [612, 792] : [595.28, 841.89];
+      const landscape = orientation === 'landscape' || (orientation === 'auto' && image.width > image.height);
+      if (landscape) [pw, ph] = [ph, pw];
       const page = doc.addPage([pw, ph]);
-      const scale = Math.min((pw - margin * 2) / image.width, (ph - margin * 2) / image.height);
+      const m = Math.min(Math.max(0, margin), Math.min(pw, ph) / 3);
+      const scale = fit === 'fill'
+        ? Math.max((pw - m * 2) / image.width, (ph - m * 2) / image.height)
+        : Math.min((pw - m * 2) / image.width, (ph - m * 2) / image.height);
       const w = image.width * scale; const h = image.height * scale;
       page.drawImage(image, { x: (pw - w) / 2, y: (ph - h) / 2, width: w, height: h });
     }

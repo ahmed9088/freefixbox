@@ -95,3 +95,87 @@ export const PHOTO_PRESETS = [
 export function photoPreset(id) {
   return PHOTO_PRESETS.find((p) => p.id === id) || PHOTO_PRESETS[0];
 }
+
+/** Ready sizes people ask for by name, used by the resizer presets. */
+export const SOCIAL_SIZES = [
+  { id: 'instagram-square', name: 'Instagram square 1080 x 1080', width: 1080, height: 1080 },
+  { id: 'instagram-portrait', name: 'Instagram portrait 1080 x 1350', width: 1080, height: 1350 },
+  { id: 'story-reel', name: 'Story and reel cover 1080 x 1920', width: 1080, height: 1920 },
+  { id: 'youtube-thumbnail', name: 'YouTube thumbnail 1280 x 720', width: 1280, height: 720 },
+  { id: 'facebook-post', name: 'Facebook post 1200 x 630', width: 1200, height: 630 },
+  { id: 'x-post', name: 'X post 1600 x 900', width: 1600, height: 900 },
+  { id: 'linkedin-post', name: 'LinkedIn post 1200 x 627', width: 1200, height: 627 },
+  { id: 'whatsapp-dp', name: 'WhatsApp display photo 500 x 500', width: 500, height: 500 },
+];
+
+/**
+ * Work out the output size for every resizer mode.
+ * mode: pixels (width, optional height), percent, longest-side, preset.
+ * fit: keep-shape (fit inside), fill-crop (exact size, centre crop), stretch.
+ * Returns { width, height, crop } where crop is a source rectangle or null.
+ */
+export function resizePlan(srcW, srcH, { mode = 'pixels', width = 0, height = 0, percent = 50, fit = 'keep-shape' } = {}) {
+  if (!(srcW > 0) || !(srcH > 0)) throw new Error('The image size could not be read.');
+  let targetW; let targetH;
+  if (mode === 'percent') {
+    if (!(percent >= 1 && percent <= 400)) throw new Error('Choose a percentage between 1 and 400.');
+    targetW = Math.max(1, Math.round(srcW * percent / 100));
+    targetH = Math.max(1, Math.round(srcH * percent / 100));
+    return { width: targetW, height: targetH, crop: null };
+  }
+  if (mode === 'longest-side') {
+    if (!(width >= 1)) throw new Error('Enter the longest side in pixels.');
+    const fitted = fitDimensions(srcW, srcH, width, width, true);
+    return { width: fitted.width, height: fitted.height, crop: null };
+  }
+  if (!(width >= 1)) throw new Error('Enter a width of at least 1 pixel.');
+  if (!height) {
+    targetW = Math.round(width);
+    targetH = Math.max(1, Math.round(srcH * width / srcW));
+    return { width: targetW, height: targetH, crop: null };
+  }
+  targetW = Math.round(width); targetH = Math.round(height);
+  if (fit === 'keep-shape') {
+    const fitted = fitDimensions(srcW, srcH, targetW, targetH, true);
+    return { width: fitted.width, height: fitted.height, crop: null };
+  }
+  if (fit === 'fill-crop') {
+    const ratio = targetW / targetH;
+    let sw = srcW; let sh = srcH;
+    if (srcW / srcH > ratio) sw = Math.round(srcH * ratio); else sh = Math.round(srcW / ratio);
+    return {
+      width: targetW, height: targetH,
+      crop: { sx: Math.round((srcW - sw) / 2), sy: Math.round((srcH - sh) / 2), sw, sh },
+    };
+  }
+  return { width: targetW, height: targetH, crop: null }; // stretch
+}
+
+/**
+ * Page groups for the split tool.
+ * mode: ranges (one file), each-page, every-n, odd, even, first-half, second-half.
+ * Returns an array of 0-based index arrays, one per output file.
+ */
+export function splitPageGroups(totalPages, { mode = 'ranges', ranges = '', every = 2 } = {}) {
+  if (!Number.isInteger(totalPages) || totalPages < 1) throw new Error('This PDF has no pages to read.');
+  const all = Array.from({ length: totalPages }, (_, i) => i);
+  if (mode === 'ranges') return [parsePageRanges(ranges, totalPages)];
+  if (mode === 'each-page') return all.map((i) => [i]);
+  if (mode === 'every-n') {
+    if (!Number.isInteger(every) || every < 1) throw new Error('Choose how many pages go in each file, at least 1.');
+    const groups = [];
+    for (let i = 0; i < totalPages; i += every) groups.push(all.slice(i, i + every));
+    return groups;
+  }
+  if (mode === 'odd' || mode === 'even') {
+    const group = all.filter((i) => (mode === 'odd' ? i % 2 === 0 : i % 2 === 1));
+    if (!group.length) throw new Error(`This PDF has no ${mode} pages.`);
+    return [group];
+  }
+  if (mode === 'halves') {
+    if (totalPages < 2) throw new Error('This PDF has only one page, so it cannot be split in half.');
+    const mid = Math.ceil(totalPages / 2);
+    return [all.slice(0, mid), all.slice(mid)];
+  }
+  throw new Error('Choose how to split the PDF.');
+}
