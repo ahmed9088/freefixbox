@@ -1,4 +1,11 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
+
+export const metadata: Metadata = {
+  title: 'Page Not Found | FreeFixBox',
+  description: 'That page is not in the box. Search the free tools, or start from a popular one. No sign-up, files never leave your device.',
+  robots: { index: false, follow: true },
+};
 import { ToolSearch } from '@/components/Discovery';
 import { POPULAR_SLUGS } from '@/lib/searchLogic';
 import { tools } from '@/content/registry';

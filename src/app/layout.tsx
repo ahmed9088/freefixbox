@@ -3,6 +3,7 @@ import type { Metadata, Viewport } from 'next';
 import Header from '@/components/Header';
 import Footer from '@/components/Footer';
 import JsonLd from '@/components/JsonLd';
+import ServiceWorker from '@/components/ServiceWorker';
 import { AnalyticsScript } from '@/components/Monetisation';
 import { websiteSchema } from '@/lib/schema';
 import { site, siteUrl } from '@/content/registry';
@@ -13,6 +14,8 @@ export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
   title: 'FreeFixBox: Free PDF, Image and Everyday Tools',
   description: site.tagline,
+  alternates: { canonical: `${siteUrl}/` },
+  robots: { index: true, follow: true },
   manifest: '/manifest.webmanifest',
   icons: {
     icon: [
@@ -48,6 +51,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <Header />
         <main id="main">{children}</main>
         <Footer />
+        <ServiceWorker />
       </body>
     </html>
   );
