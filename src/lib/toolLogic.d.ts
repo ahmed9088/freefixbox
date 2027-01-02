@@ -1,7 +1,11 @@
-export function countText(text?: string): { words: number; characters: number; charactersNoSpaces: number; sentences: number; paragraphs: number; lines: number; readingMinutes: number };
-export function convertCase(text: string, mode: string): string;
-export function slugify(text?: string): string;
-export function dedupeLines(text: string, options?: { caseSensitive?: boolean; trim?: boolean; removeEmpty?: boolean }): { text: string; kept: number; removed: number };
+export function countText(text?: string, options?: { wordsPerMinute?: number; speakingWordsPerMinute?: number }): { words: number; characters: number; charactersNoSpaces: number; sentences: number; paragraphs: number; lines: number; readingMinutes: number; readingSeconds: number; speakingMinutes: number; speakingSeconds: number; uniqueWords: number; averageWordLength: number; averageSentenceWords: number; longestWord: string };
+export function keywordFrequency(text?: string, options?: { limit?: number; excludeStopWords?: boolean }): { word: string; count: number; percent: number }[];
+export function textTarget(text: string, options: { target: number | string; unit?: 'words' | 'characters' | 'charactersNoSpaces' }): { current: number; target: number; unit: string; remaining: number; overBy: number; percent: number; met: boolean };
+export function convertCase(text: string, mode: string, options?: { trimLines?: boolean; collapseSpaces?: boolean }): string;
+export function slugify(text?: string, options?: { separator?: string; lowercase?: boolean; maxLength?: number; removeStopWords?: boolean; prefix?: string; suffix?: string }): string;
+export function makeSlugs(text?: string, options?: { dedupe?: boolean; numberDuplicates?: boolean; separator?: string; lowercase?: boolean; maxLength?: number; removeStopWords?: boolean; prefix?: string; suffix?: string }): string[];
+export function dedupeLines(text: string, options?: { caseSensitive?: boolean; trim?: boolean; removeEmpty?: boolean; sort?: string; keep?: string }): { text: string; kept: number; removed: number; duplicateLines: number; emptyRemoved: number };
+export function generateLorem(options?: { mode?: string; count?: number | string; sentencesPerParagraph?: number | string; seed?: number; startWithLorem?: boolean; html?: boolean }): string;
 export function loremIpsum(paragraphs?: number, sentencesPerParagraph?: number, seedValue?: number): string;
 export function formatJson(text: string, indent?: number): string;
 export function base64Encode(text?: string): string;

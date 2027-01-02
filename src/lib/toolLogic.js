@@ -12,13 +12,20 @@ const round = (n, places = 2) => Math.round(n * 10 ** places) / 10 ** places;
 
 /* ---------------- Text ---------------- */
 
-export function countText(text = '') {
-  const words = text.trim() === '' ? 0 : text.trim().split(/\s+/).length;
+export function countText(text = '', { wordsPerMinute = 200, speakingWordsPerMinute = 150 } = {}) {
+  const wpm = Math.min(1000, Math.max(30, num(wordsPerMinute, 'reading speed')));
+  const speakingWpm = Math.min(1000, Math.max(30, num(speakingWordsPerMinute, 'speaking speed')));
+  const tokens = text.trim() === '' ? [] : text.trim().split(/\s+/);
+  const words = tokens.length;
   const terminated = (text.match(/[^.!?]+[.!?]+/g) || []).length;
   const tail = text.trim().replace(/^[\s\S]*[.!?]/, '').trim();
   const sentences = terminated + (tail ? 1 : 0);
   const paragraphs = text.trim() === '' ? 0 : text.trim().split(/\n\s*\n/).filter(Boolean).length;
   const lines = text === '' ? 0 : text.split('\n').length;
+  const cleaned = tokens.map((w) => w.replace(/[^\p{L}\p{N}'’-]/gu, '')).filter(Boolean);
+  const longestWord = cleaned.reduce((best, w) => (w.length > best.length ? w : best), '');
+  const readingSeconds = words === 0 ? 0 : Math.round((words / wpm) * 60);
+  const speakingSeconds = words === 0 ? 0 : Math.round((words / speakingWpm) * 60);
   return {
     words,
     characters: text.length,
@@ -26,56 +33,191 @@ export function countText(text = '') {
     sentences,
     paragraphs,
     lines,
-    readingMinutes: words === 0 ? 0 : Math.max(1, Math.round(words / 200)),
+    readingMinutes: words === 0 ? 0 : Math.max(1, Math.round(words / wpm)),
+    readingSeconds,
+    speakingMinutes: words === 0 ? 0 : Math.max(1, Math.round(words / speakingWpm)),
+    speakingSeconds,
+    uniqueWords: new Set(cleaned.map((w) => w.toLowerCase())).size,
+    averageWordLength: cleaned.length ? round(cleaned.reduce((sum, w) => sum + w.length, 0) / cleaned.length, 1) : 0,
+    averageSentenceWords: sentences ? round(words / sentences, 1) : 0,
+    longestWord,
   };
 }
 
-export function convertCase(text = '', mode = 'sentence') {
+const STOP_WORDS = new Set('a an and are as at be by for from has have in is it its of on or that the to was were will with this these those i you he she we they'.split(' '));
+/** Most frequent words: [{ word, count, percent }] sorted by count desc, then word asc. */
+export function keywordFrequency(text = '', { limit = 10, excludeStopWords = true } = {}) {
+  const max = Math.min(50, Math.max(1, Math.floor(num(limit, 'how many keywords'))));
+  const tokens = (text.toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu) || [])
+    .filter((w) => w.length > 2 && (!excludeStopWords || !STOP_WORDS.has(w)));
+  const counts = new Map();
+  for (const word of tokens) counts.set(word, (counts.get(word) || 0) + 1);
+  return [...counts.entries()]
+    .map(([word, count]) => ({ word, count, percent: tokens.length ? round((count / tokens.length) * 100, 1) : 0 }))
+    .sort((a, b) => b.count - a.count || a.word.localeCompare(b.word))
+    .slice(0, max);
+}
+
+/** Progress toward a length target. unit: 'words' | 'characters' | 'charactersNoSpaces'. */
+export function textTarget(text = '', { target, unit = 'words' } = {}) {
+  const goal = Math.floor(num(target, 'target'));
+  if (goal <= 0) fail('Enter a target above zero.');
+  const stats = countText(text);
+  if (!['words', 'characters', 'charactersNoSpaces'].includes(unit)) fail('Choose words or characters for the target.');
+  const current = stats[unit];
+  return {
+    current,
+    target: goal,
+    unit,
+    remaining: Math.max(0, goal - current),
+    overBy: Math.max(0, current - goal),
+    percent: Math.min(100, round((current / goal) * 100, 1)),
+    met: current >= goal,
+  };
+}
+
+const caseTokens = (text) => text
+  .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+  .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+  .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const capitaliseToken = (w) => w.charAt(0).toUpperCase() + w.slice(1);
+
+export function convertCase(text = '', mode = 'sentence', { trimLines = false, collapseSpaces = false } = {}) {
+  let input = text;
+  if (collapseSpaces) input = input.replace(/[ \t]+/g, ' ');
+  if (trimLines) input = input.split('\n').map((line) => line.trim()).join('\n');
+  const tokens = caseTokens(input);
   switch (mode) {
-    case 'upper': return text.toUpperCase();
-    case 'lower': return text.toLowerCase();
-    case 'title': return text.toLowerCase().replace(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu, (w) => w.charAt(0).toUpperCase() + w.slice(1));
-    case 'sentence': return text.toLowerCase().replace(/(^\s*[\p{L}])|([.!?]\s+[\p{L}])/gu, (m) => m.toUpperCase());
-    case 'camel': return text.toLowerCase().replace(/[^a-z0-9]+(.)/gi, (_, c) => c.toUpperCase()).replace(/^[A-Z]/, (c) => c.toLowerCase());
-    case 'pascal': return text.toLowerCase().replace(/(^|[^a-z0-9]+)(.)/gi, (_, _s, c) => c.toUpperCase());
-    case 'snake': return slugify(text).replace(/-/g, '_');
-    case 'kebab': return slugify(text);
-    case 'alternating': return [...text].map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join('');
+    case 'upper': return input.toUpperCase();
+    case 'lower': return input.toLowerCase();
+    case 'title': return input.toLowerCase().replace(/[\p{L}\p{N}]+(?:['’][\p{L}]+)*/gu, (w) => w.charAt(0).toUpperCase() + w.slice(1));
+    case 'sentence': return input.toLowerCase().replace(/(^\s*[\p{L}])|([.!?]\s+[\p{L}])/gu, (m) => m.toUpperCase());
+    case 'first': return input.replace(/^(\s*)(\p{L})/u, (_, space, c) => space + c.toUpperCase());
+    case 'camel': return tokens.map((w, i) => (i === 0 ? w : capitaliseToken(w))).join('');
+    case 'pascal': return tokens.map(capitaliseToken).join('');
+    case 'snake': return tokens.join('_');
+    case 'kebab': return tokens.join('-');
+    case 'constant': return tokens.join('_').toUpperCase();
+    case 'dot': return tokens.join('.');
+    case 'path': return tokens.join('/');
+    case 'train': return tokens.map(capitaliseToken).join('-');
+    case 'toggle': return [...input].map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join('');
+    case 'alternating': return [...input].map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join('');
+    case 'alternating-upper': return [...input].map((c, i) => (i % 2 ? c.toLowerCase() : c.toUpperCase())).join('');
     default: return fail('Choose a case style from the list.');
   }
 }
 
-export function slugify(text = '') {
-  return text
-    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase().trim()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
+const SLUG_STOP_WORDS = new Set('a an the and or of to in for on with at by from is are was were be been it its this that as'.split(' '));
+export function slugify(text = '', { separator = '-', lowercase = true, maxLength = 0, removeStopWords = false, prefix = '', suffix = '' } = {}) {
+  if (!['-', '_', '.', '/'].includes(separator)) fail('Choose a slug separator: -, _, . or /.');
+  const limit = Math.floor(num(maxLength || 0, 'maximum slug length'));
+  if (limit < 0) fail('Maximum slug length cannot be negative.');
+  const escapeSep = separator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const toSlug = (value, stripStops) => {
+    let words = value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+      .trim().split(/[^A-Za-z0-9]+/).filter(Boolean);
+    if (stripStops) {
+      const kept = words.filter((w) => !SLUG_STOP_WORDS.has(w.toLowerCase()));
+      if (kept.length) words = kept; // never strip a title down to nothing
+    }
+    const joined = words.join(separator);
+    return lowercase ? joined.toLowerCase() : joined;
+  };
+  let slug = [toSlug(prefix, false), toSlug(text, removeStopWords), toSlug(suffix, false)]
+    .filter(Boolean).join(separator);
+  if (limit > 0 && slug.length > limit) {
+    const cut = slug.slice(0, limit);
+    const boundary = cut.lastIndexOf(separator);
+    slug = (boundary > 0 ? cut.slice(0, boundary) : cut).replace(new RegExp(`${escapeSep}+$`), '');
+  }
+  return slug;
 }
 
-export function dedupeLines(text = '', { caseSensitive = false, trim = true, removeEmpty = true } = {}) {
-  const seen = new Set(); const kept = []; let removed = 0;
-  for (const raw of text.split('\n')) {
-    const line = trim ? raw.trim() : raw;
-    if (removeEmpty && line === '') { removed += 1; continue; }
-    const key = caseSensitive ? line : line.toLowerCase();
-    if (seen.has(key)) { removed += 1; continue; }
-    seen.add(key); kept.push(line);
+/** One slug per non-empty input line. dedupe drops repeats; otherwise numberDuplicates suffixes -2, -3, ... */
+export function makeSlugs(text = '', { dedupe = false, numberDuplicates = false, ...slugOptions } = {}) {
+  const separator = slugOptions.separator || '-';
+  const seen = new Map(); const out = [];
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue;
+    const slug = slugify(line, slugOptions);
+    if (!slug) continue;
+    const count = (seen.get(slug) || 0) + 1;
+    seen.set(slug, count);
+    if (count > 1 && dedupe) continue;
+    out.push(count > 1 && numberDuplicates ? `${slug}${separator}${count}` : slug);
   }
-  return { text: kept.join('\n'), kept: kept.length, removed };
+  return out;
+}
+
+export function dedupeLines(text = '', { caseSensitive = false, trim = true, removeEmpty = true, sort = 'none', keep = 'first' } = {}) {
+  if (!['none', 'asc', 'desc', 'length-asc', 'length-desc', 'reverse'].includes(sort)) fail('Choose a sort order from the list.');
+  if (!['first', 'last'].includes(keep)) fail('Choose whether to keep the first or last copy.');
+  const byKey = new Map(); let duplicateLines = 0; let emptyRemoved = 0;
+  text.split('\n').forEach((raw, index) => {
+    const line = trim ? raw.trim() : raw;
+    if (removeEmpty && line.trim() === '') { emptyRemoved += 1; return; }
+    const key = caseSensitive ? line : line.toLowerCase();
+    if (byKey.has(key)) {
+      duplicateLines += 1;
+      if (keep === 'last') byKey.set(key, { line, index });
+      return;
+    }
+    byKey.set(key, { line, index });
+  });
+  let kept = [...byKey.values()].sort((a, b) => a.index - b.index).map((entry) => entry.line);
+  const compare = (a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: caseSensitive ? 'variant' : 'base' });
+  if (sort === 'asc') kept.sort(compare);
+  else if (sort === 'desc') kept.sort((a, b) => compare(b, a));
+  else if (sort === 'length-asc') kept.sort((a, b) => a.length - b.length || compare(a, b));
+  else if (sort === 'length-desc') kept.sort((a, b) => b.length - a.length || compare(a, b));
+  else if (sort === 'reverse') kept.reverse();
+  return { text: kept.join('\n'), kept: kept.length, removed: duplicateLines + emptyRemoved, duplicateLines, emptyRemoved };
 }
 
 const LOREM = 'lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod tempor incididunt ut labore et dolore magna aliqua enim ad minim veniam quis nostrud exercitation ullamco laboris nisi aliquip ex ea commodo consequat'.split(' ');
-export function loremIpsum(paragraphs = 3, sentencesPerParagraph = 4, seedValue) {
-  const p = Math.min(20, Math.max(1, Math.floor(num(paragraphs, 'paragraphs'))));
+const LOREM_OPENING = 'Lorem ipsum dolor sit amet, consectetur adipiscing elit.';
+/**
+ * mode: 'paragraphs' (count paragraphs x sentencesPerParagraph), 'sentences',
+ * 'words' (exactly count words), or 'list' (count short "- ..." lines).
+ * Counts are clamped: paragraphs 1-20, sentences 1-100, words 1-1000, list 1-50.
+ */
+export function generateLorem({ mode = 'paragraphs', count = 3, sentencesPerParagraph = 4, seed: seedValue, startWithLorem = false, html = false } = {}) {
+  if (!['paragraphs', 'sentences', 'words', 'list'].includes(mode)) fail('Choose paragraphs, sentences, words or a list.');
+  const caps = { paragraphs: 20, sentences: 100, words: 1000, list: 50 };
+  const n = Math.min(caps[mode], Math.max(1, Math.floor(num(count, 'how much placeholder text'))));
   const s = Math.min(12, Math.max(1, Math.floor(num(sentencesPerParagraph, 'sentences per paragraph'))));
   let seed = Number.isFinite(seedValue) ? Math.floor(Math.abs(seedValue)) % 2147483648 : Math.floor(Math.random() * 2147483647) + 1; const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
-  const sentence = () => {
-    const count = 6 + Math.floor(rand() * 9);
-    const words = Array.from({ length: count }, () => LOREM[Math.floor(rand() * LOREM.length)]);
-    return words.join(' ').replace(/^./, (c) => c.toUpperCase()) + '.';
-  };
-  return Array.from({ length: p }, () => Array.from({ length: s }, sentence).join(' ')).join('\n\n');
+  const pickWords = (wordCount) => Array.from({ length: wordCount }, () => LOREM[Math.floor(rand() * LOREM.length)]);
+  const sentence = () => pickWords(6 + Math.floor(rand() * 9)).join(' ').replace(/^./, (c) => c.toUpperCase()) + '.';
+  const sentences = (total) => Array.from({ length: total }, (_, i) => (startWithLorem && i === 0 ? LOREM_OPENING : sentence()));
+  let blocks;
+  if (mode === 'paragraphs') {
+    const all = sentences(n * s);
+    blocks = Array.from({ length: n }, (_, i) => all.slice(i * s, (i + 1) * s).join(' '));
+    return html ? blocks.map((b) => `<p>${b}</p>`).join('\n') : blocks.join('\n\n');
+  }
+  if (mode === 'sentences') {
+    const text = sentences(n).join(' ');
+    return html ? `<p>${text}</p>` : text;
+  }
+  if (mode === 'words') {
+    const opening = LOREM.slice(0, 8);
+    const words = startWithLorem
+      ? [...opening.slice(0, n), ...(n > opening.length ? pickWords(n - opening.length) : [])]
+      : pickWords(n);
+    const text = words.join(' ').replace(/^./, (c) => c.toUpperCase()) + '.';
+    return html ? `<p>${text}</p>` : text;
+  }
+  const items = Array.from({ length: n }, (_, i) => (startWithLorem && i === 0
+    ? 'Lorem ipsum dolor sit amet.'
+    : pickWords(3 + Math.floor(rand() * 5)).join(' ').replace(/^./, (c) => c.toUpperCase()) + '.'));
+  return html ? `<ul>\n${items.map((item) => `<li>${item}</li>`).join('\n')}\n</ul>` : items.map((item) => `- ${item}`).join('\n');
+}
+
+export function loremIpsum(paragraphs = 3, sentencesPerParagraph = 4, seedValue) {
+  return generateLorem({ mode: 'paragraphs', count: paragraphs, sentencesPerParagraph, seed: seedValue });
 }
 
 /* ---------------- Developer ---------------- */

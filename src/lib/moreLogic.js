@@ -14,33 +14,86 @@ const needText = (text, what = 'some text') => { if (!text || !String(text).trim
 /* ---------------- Text ---------------- */
 
 export function characterStats(text = '') {
-  const bytes = new TextEncoder().encode(text).length;
+  const value = String(text);
+  const bytes = new TextEncoder().encode(value).length;
+  const words = value.trim() === '' ? [] : value.trim().split(/\s+/);
+  // Graphemes are what a reader sees as one character (emoji, joined letters).
+  let graphemes = value.length;
+  try {
+    if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+      graphemes = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)].length;
+    }
+  } catch { graphemes = value.length; }
+  const sentences = (value.match(/[^.!?…]+[.!?…]+/g) || []).length
+    + (value.trim() && !/[.!?…]\s*$/.test(value.trim()) ? 1 : 0);
   return {
-    characters: text.length,
-    charactersNoSpaces: text.replace(/\s/g, '').length,
-    words: text.trim() === '' ? 0 : text.trim().split(/\s+/).length,
-    lines: text === '' ? 0 : text.split('\n').length,
+    characters: value.length,
+    charactersNoSpaces: value.replace(/\s/g, '').length,
+    graphemes,
+    words: words.length,
+    uniqueWords: new Set(words.map((w) => w.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '')).filter(Boolean)).size,
+    sentences,
+    paragraphs: value.trim() === '' ? 0 : value.trim().split(/\n\s*\n/).filter((p) => p.trim()).length,
+    lines: value === '' ? 0 : value.split('\n').length,
+    spaces: (value.match(/ /g) || []).length,
+    letters: (value.match(/\p{L}/gu) || []).length,
+    digits: (value.match(/\p{N}/gu) || []).length,
+    longestWord: words.reduce((best, w) => (w.length > best.length ? w : best), ''),
+    averageWordLength: words.length ? round(words.join('').length / words.length, 1) : 0,
     bytes,
   };
 }
 
-export function readingTime(text = '', wordsPerMinute = 200) {
+export function readingTime(text = '', wordsPerMinute = 200, { speakingWpm = 130 } = {}) {
   const wpm = Math.min(1000, Math.max(50, num(wordsPerMinute, 'reading speed')));
+  const speakWpm = Math.min(400, Math.max(50, num(speakingWpm, 'speaking speed')));
   const words = text.trim() === '' ? 0 : text.trim().split(/\s+/).length;
   const minutes = words / wpm;
-  return { words, minutes: round(minutes, 2), seconds: Math.round(minutes * 60), speakingMinutes: round(words / 130, 2) };
+  const stats = characterStats(text);
+  return {
+    words, minutes: round(minutes, 2), seconds: Math.round(minutes * 60),
+    speakingMinutes: round(words / speakWpm, 2), speakingSeconds: Math.round((words / speakWpm) * 60),
+    // A realistic range around the chosen pace, not a single false-precision number.
+    fastMinutes: round(words / Math.min(1000, wpm * 1.25), 2),
+    slowMinutes: round(words / Math.max(50, wpm * 0.75), 2),
+    sentences: stats.sentences, paragraphs: stats.paragraphs, characters: stats.characters,
+    wordsPerMinute: wpm, speakingWpm: speakWpm,
+  };
 }
 
-export function sortLines(text = '', mode = 'az') {
+export function sortLines(text = '', mode = 'az', { dedupe = false, caseSensitive = false } = {}) {
   needText(text, 'your list, one item per line');
-  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
-  const byText = (a, b) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+  let lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const originalCount = lines.length;
+  if (dedupe) {
+    const seen = new Set();
+    lines = lines.filter((line) => {
+      const key = caseSensitive ? line : line.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key); return true;
+    });
+  }
+  const byText = (a, b) => a.localeCompare(b, undefined, {
+    sensitivity: caseSensitive ? 'variant' : 'base', numeric: true,
+  });
+  const numberIn = (line) => {
+    const match = line.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+    return match ? Number(match[0]) : Number.POSITIVE_INFINITY;
+  };
+  const dateIn = (line) => {
+    const time = Date.parse(line);
+    return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+  };
   switch (mode) {
     case 'az': lines.sort(byText); break;
     case 'za': lines.sort((a, b) => byText(b, a)); break;
     case 'length-asc': lines.sort((a, b) => a.length - b.length || byText(a, b)); break;
     case 'length-desc': lines.sort((a, b) => b.length - a.length || byText(a, b)); break;
-    case 'numeric': lines.sort((a, b) => (parseFloat(a) || 0) - (parseFloat(b) || 0)); break;
+    case 'numeric': lines.sort((a, b) => numberIn(a) - numberIn(b) || byText(a, b)); break;
+    case 'numeric-desc': lines.sort((a, b) => numberIn(b) - numberIn(a) || byText(a, b)); break;
+    case 'date-asc': lines.sort((a, b) => dateIn(a) - dateIn(b) || byText(a, b)); break;
+    case 'date-desc': lines.sort((a, b) => dateIn(b) - dateIn(a) || byText(a, b)); break;
+    case 'last-word': lines.sort((a, b) => byText(a.split(/\s+/).at(-1), b.split(/\s+/).at(-1)) || byText(a, b)); break;
     case 'reverse': lines.reverse(); break;
     case 'shuffle':
       for (let i = lines.length - 1; i > 0; i -= 1) {
@@ -50,7 +103,7 @@ export function sortLines(text = '', mode = 'az') {
       break;
     default: fail('Choose a sorting style from the list.');
   }
-  return { text: lines.join('\n'), count: lines.length };
+  return { text: lines.join('\n'), count: lines.length, originalCount, duplicatesRemoved: originalCount - lines.length };
 }
 
 export function cleanSpaces(text = '', { blankLines = true } = {}) {
@@ -61,27 +114,46 @@ export function cleanSpaces(text = '', { blankLines = true } = {}) {
   return { text: out, removed: text.length - out.length };
 }
 
-export function findReplace(text = '', find = '', replace = '', { caseSensitive = false, regex = false } = {}) {
+export function findReplace(text = '', find = '', replace = '', {
+  caseSensitive = false, regex = false, wholeWord = false, firstOnly = false,
+} = {}) {
   needText(text);
   if (find === '') fail('Type what you want to find.');
+  const flags = `${firstOnly ? '' : 'g'}${caseSensitive ? '' : 'i'}${regex ? 'm' : ''}`;
+  let source = regex ? find : find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (wholeWord) source = `(?<![\\p{L}\\p{N}_])(?:${source})(?![\\p{L}\\p{N}_])`;
   let pattern;
-  if (regex) {
-    try { pattern = new RegExp(find, caseSensitive ? 'g' : 'gi'); }
-    catch (e) { fail(`That search pattern is not valid. ${e.message}`); }
-  } else {
-    const escaped = find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    pattern = new RegExp(escaped, caseSensitive ? 'g' : 'gi');
-  }
-  const matches = (text.match(pattern) || []).length;
-  return { text: regex ? text.replace(pattern, replace) : text.replace(pattern, () => replace), matches };
+  try { pattern = new RegExp(source, wholeWord ? `${flags}u` : flags); }
+  catch (e) { fail(regex ? `That search pattern is not valid. ${e.message}` : 'That search text could not be used.'); }
+  const all = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  const totalMatches = (text.match(all) || []).length;
+  const matches = firstOnly ? Math.min(1, totalMatches) : totalMatches;
+  // Plain mode must insert the replacement literally ($100 stays $100);
+  // regex mode keeps $1, $& and friends working.
+  return { text: regex ? text.replace(pattern, replace) : text.replace(pattern, () => replace), matches, totalMatches };
 }
 
-export function extractContacts(text = '') {
+export function extractContacts(text = '', { sort = false } = {}) {
   needText(text, 'text that contains emails or links');
-  const emails = [...new Set((text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []).map((e) => e.toLowerCase()))];
-  const urls = [...new Set((text.match(/\b(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi) || []).map((u) => u.replace(/[.,;]+$/, '')))];
-  if (!emails.length && !urls.length) fail('No email addresses or links found in that text.');
-  return { emails, urls };
+  const unique = (list) => [...new Set(list)];
+  const emails = unique((text.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []).map((e) => e.toLowerCase()));
+  const urls = unique((text.match(/\b(?:https?:\/\/|www\.)[^\s<>"')\]]+/gi) || []).map((u) => u.replace(/[.,;!?]+$/, '')));
+  // Phone-like runs: optional +, then 7 to 15 digits with spaces, dashes or brackets.
+  const phones = unique((text.match(/\+?\d[\d\s()-]{5,}\d/g) || [])
+    .map((p) => p.trim().replace(/\s+/g, ' '))
+    .filter((p) => { const d = p.replace(/\D/g, ''); return d.length >= 7 && d.length <= 15; }));
+  const hashtags = unique((text.match(/#[\p{L}\p{N}_]+/gu) || []).map((h) => h.toLowerCase()));
+  const mentions = unique((text.match(/(?<![\w.])@[\p{L}\p{N}_.]+/gu) || []).map((m) => m.replace(/\.+$/, '').toLowerCase()));
+  const domains = unique([
+    ...emails.map((e) => e.split('@')[1]),
+    ...urls.map((u) => { try { return new URL(u.startsWith('www.') ? `https://${u}` : u).hostname; } catch { return ''; } }),
+  ].filter(Boolean));
+  if (!emails.length && !urls.length && !phones.length && !hashtags.length && !mentions.length) {
+    fail('No email addresses or links found in that text.');
+  }
+  const result = { emails, urls, phones, hashtags, mentions, domains };
+  if (sort) for (const key of Object.keys(result)) result[key] = [...result[key]].sort((a, b) => a.localeCompare(b));
+  return result;
 }
 
 export function wordFrequency(text = '', limit = 30) {
@@ -98,25 +170,37 @@ export function wordFrequency(text = '', limit = 30) {
 }
 
 /** Line diff with an LCS table; capped so huge inputs cannot freeze the page. */
-export function diffLines(a = '', b = '') {
+export function diffLines(a = '', b = '', { ignoreCase = false, ignoreWhitespace = false } = {}) {
   const left = a.split('\n'); const right = b.split('\n');
   if (left.length > 2000 || right.length > 2000) fail('Please compare at most 2,000 lines on each side.');
+  const key = (line) => {
+    let value = line;
+    if (ignoreWhitespace) value = value.trim().replace(/\s+/g, ' ');
+    if (ignoreCase) value = value.toLowerCase();
+    return value;
+  };
+  const leftKeys = left.map(key); const rightKeys = right.map(key);
   const m = left.length; const n = right.length;
   const dp = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
   for (let i = m - 1; i >= 0; i -= 1) {
     for (let j = n - 1; j >= 0; j -= 1) {
-      dp[i][j] = left[i] === right[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      dp[i][j] = leftKeys[i] === rightKeys[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
     }
   }
   const rows = []; let i = 0; let j = 0; let added = 0; let removed = 0; let same = 0;
   while (i < m && j < n) {
-    if (left[i] === right[j]) { rows.push({ type: 'same', text: left[i] }); i += 1; j += 1; same += 1; }
+    if (leftKeys[i] === rightKeys[j]) { rows.push({ type: 'same', text: left[i] }); i += 1; j += 1; same += 1; }
     else if (dp[i + 1][j] >= dp[i][j + 1]) { rows.push({ type: 'removed', text: left[i] }); i += 1; removed += 1; }
     else { rows.push({ type: 'added', text: right[j] }); j += 1; added += 1; }
   }
   while (i < m) { rows.push({ type: 'removed', text: left[i] }); i += 1; removed += 1; }
   while (j < n) { rows.push({ type: 'added', text: right[j] }); j += 1; added += 1; }
-  return { rows, added, removed, same };
+  const total = Math.max(m, n);
+  return {
+    rows, added, removed, same,
+    similarity: total === 0 ? 100 : round((same / total) * 100, 1),
+    identical: added === 0 && removed === 0,
+  };
 }
 
 export function romanNumeral(value, direction = 'to-roman') {
@@ -165,7 +249,21 @@ export function numberToWords(value) {
 
 /* ---------------- Developer ---------------- */
 
-function parseCsvRows(text) {
+const CSV_DELIMITERS = { comma: ',', semicolon: ';', tab: '\t', pipe: '|' };
+function csvDelimiter(text, choice = 'auto') {
+  if (choice !== 'auto') {
+    if (!(choice in CSV_DELIMITERS)) fail('Choose a separator from the list.');
+    return CSV_DELIMITERS[choice];
+  }
+  const firstLine = text.split(/\r?\n/, 1)[0] || '';
+  let best = ','; let bestCount = -1;
+  for (const delimiter of Object.values(CSV_DELIMITERS)) {
+    const count = firstLine.split(delimiter).length - 1;
+    if (count > bestCount) { best = delimiter; bestCount = count; }
+  }
+  return best;
+}
+function parseCsvRows(text, delimiter = ',') {
   const rows = []; let row = []; let cell = ''; let quoted = false;
   for (let i = 0; i < text.length; i += 1) {
     const c = text[i];
@@ -173,8 +271,8 @@ function parseCsvRows(text) {
       if (c === '"' && text[i + 1] === '"') { cell += '"'; i += 1; }
       else if (c === '"') quoted = false;
       else cell += c;
-    } else if (c === '"') quoted = true;
-    else if (c === ',') { row.push(cell); cell = ''; }
+    } else if (c === '"' && cell === '') quoted = true;
+    else if (c === delimiter) { row.push(cell); cell = ''; }
     else if (c === '\n' || c === '\r') {
       if (c === '\r' && text[i + 1] === '\n') i += 1;
       row.push(cell); cell = '';
@@ -187,33 +285,63 @@ function parseCsvRows(text) {
   if (row.length > 1 || row[0] !== '') rows.push(row);
   return rows;
 }
+function inferCsvValue(value) {
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
+  if (/^(true|false)$/i.test(trimmed)) return trimmed.toLowerCase() === 'true';
+  // Keep codes like 0300 and 1e5 as text; only plain decimals become numbers.
+  if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  return value;
+}
 
-export function csvToJson(text = '') {
+export function csvToJson(text = '', { delimiter = 'auto', header = true, inferTypes = false, pretty = true } = {}) {
   needText(text, 'CSV data with a header row');
-  const rows = parseCsvRows(text.trim());
+  const rows = parseCsvRows(text.trim(), csvDelimiter(text.trim(), delimiter));
+  const convert = (value) => (inferTypes ? inferCsvValue(value) : value);
+  const stringify = (value) => JSON.stringify(value, null, pretty ? 2 : 0);
+  if (!header) {
+    if (!rows.length) fail('Add at least one row of data.');
+    const width = rows[0].length;
+    rows.forEach((row, index) => {
+      if (row.length !== width) fail(`Row ${index + 1} has ${row.length} cells but the first row has ${width}.`);
+    });
+    return stringify(rows.map((row) => row.map(convert)));
+  }
   if (rows.length < 2) fail('Add a header row and at least one data row.');
   const headers = rows[0].map((h) => h.trim());
   if (headers.some((h) => h === '')) fail('Every column needs a header name in the first row.');
+  if (new Set(headers).size !== headers.length) fail('Header names must be different, or later columns overwrite earlier ones.');
   const objects = rows.slice(1).map((row, index) => {
     if (row.length !== headers.length) fail(`Row ${index + 2} has ${row.length} cells but the header has ${headers.length}.`);
-    return Object.fromEntries(headers.map((h, i) => [h, row[i]]));
+    return Object.fromEntries(headers.map((h, i) => [h, convert(row[i])]));
   });
-  return JSON.stringify(objects, null, 2);
+  return stringify(objects);
 }
 
-export function jsonToCsv(text = '') {
+export function jsonToCsv(text = '', { delimiter = 'comma', flatten = false } = {}) {
   needText(text, 'a JSON array of objects');
   let parsed;
   try { parsed = JSON.parse(text); } catch (e) { fail(`That is not valid JSON. ${e.message}`); }
   if (!Array.isArray(parsed) || !parsed.length || parsed.some((x) => typeof x !== 'object' || x === null || Array.isArray(x))) {
     fail('Paste a JSON array of objects, like [{"name":"Ali","marks":90}].');
   }
-  const headers = [...new Set(parsed.flatMap((obj) => Object.keys(obj)))];
+  const sep = csvDelimiter('', delimiter === 'auto' ? 'comma' : delimiter);
+  const flattenObject = (obj, prefix = '', out = {}) => {
+    for (const [key, value] of Object.entries(obj)) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (flatten && value !== null && typeof value === 'object' && !Array.isArray(value)) flattenObject(value, path, out);
+      else out[path] = Array.isArray(value) ? value.map((v) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? ''))).join('; ') : value;
+    }
+    return out;
+  };
+  const records = parsed.map((obj) => flattenObject(obj));
+  const headers = [...new Set(records.flatMap((obj) => Object.keys(obj)))];
+  const needsQuote = new RegExp(`["\\n\\r${sep === '\t' ? '\\t' : sep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}]`);
   const cell = (v) => {
     const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return needsQuote.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  return [headers.join(','), ...parsed.map((obj) => headers.map((h) => cell(obj[h])).join(','))].join('\n');
+  return [headers.map(cell).join(sep), ...records.map((obj) => headers.map((h) => cell(obj[h])).join(sep))].join('\n');
 }
 
 export function decodeJwt(token = '') {
@@ -236,20 +364,29 @@ export function decodeJwt(token = '') {
   return { header, payload, notes };
 }
 
-export function testRegex(pattern = '', flags = 'g', text = '') {
+export function testRegex(pattern = '', flags = 'g', text = '', { replaceWith = null } = {}) {
   if (!pattern) fail('Type a regular expression pattern first.');
   needText(text, 'text to test against');
-  const cleanFlags = [...new Set(flags.replace(/[^gimsuy]/g, ''))].join('');
+  const cleanFlags = [...new Set(String(flags).replace(/[^gimsuy]/g, ''))].join('');
   let re;
   try { re = new RegExp(pattern, cleanFlags.includes('g') ? cleanFlags : `${cleanFlags}g`); }
   catch (e) { fail(`That pattern is not valid. ${e.message}`); }
   const matches = [];
   let match;
   while ((match = re.exec(text)) !== null && matches.length < 500) {
-    matches.push({ match: match[0], index: match.index, groups: match.slice(1) });
+    matches.push({
+      match: match[0], index: match.index, end: match.index + match[0].length,
+      groups: match.slice(1), namedGroups: match.groups ? { ...match.groups } : {},
+    });
     if (match[0] === '') re.lastIndex += 1;
   }
-  return { count: matches.length, matches };
+  const truncated = matches.length >= 500 && re.exec(text) !== null;
+  const result = { count: matches.length, matches, truncated, flags: re.flags };
+  if (replaceWith !== null && replaceWith !== undefined) {
+    re.lastIndex = 0;
+    result.replaced = text.replace(re, String(replaceWith));
+  }
+  return result;
 }
 
 const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -268,32 +405,75 @@ export function htmlEntities(text = '', direction = 'encode') {
 
 const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ENTITIES[c]);
 /** Small, safe Markdown subset. Input is escaped first, so no raw HTML can run. */
-export function markdownToHtml(md = '') {
+export function markdownToHtml(md = '', { headingIds = false } = {}) {
   needText(md, 'Markdown text');
-  const inline = (s) => escapeHtml(s)
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>');
+  const inline = (s) => {
+    // Park code spans first so ** inside `code` stays literal.
+    const codeSpans = [];
+    const parked = escapeHtml(s).replace(/`([^`]+)`/g, (whole, code) => {
+      codeSpans.push(code);
+      return `\u0000${codeSpans.length - 1}\u0000`;
+    });
+    return parked
+      .replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g, '<img src="$2" alt="$1" loading="lazy">')
+      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/~~([^~]+)~~/g, '<del>$1</del>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+      .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
+      .replace(/\u0000(\d+)\u0000/g, (whole, i) => `<code>${codeSpans[Number(i)]}</code>`);
+  };
+  const slug = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
+  const tableCells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+  const isTableDivider = (line) => /^\|?[\s:|-]+\|?$/.test(line.trim()) && line.includes('-');
+  const lines = md.split('\n');
   const out = []; let list = null; let code = null;
   const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
-  for (const line of md.split('\n')) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
     if (line.trim().startsWith('```')) {
       if (code === null) { closeList(); code = []; }
       else { out.push(`<pre><code>${escapeHtml(code.join('\n'))}</code></pre>`); code = null; }
       continue;
     }
     if (code !== null) { code.push(line); continue; }
+    // Pipe table: header row, divider row, then body rows.
+    if (line.includes('|') && index + 1 < lines.length && isTableDivider(lines[index + 1])) {
+      closeList();
+      const headers = tableCells(line);
+      const aligns = tableCells(lines[index + 1]).map((cell) => (
+        cell.startsWith(':') && cell.endsWith(':') ? 'center' : cell.endsWith(':') ? 'right' : 'left'
+      ));
+      const align = (i) => (aligns[i] && aligns[i] !== 'left' ? ` style="text-align:${aligns[i]}"` : '');
+      out.push('<table><thead><tr>', ...headers.map((h, i) => `<th${align(i)}>${inline(h)}</th>`), '</tr></thead><tbody>');
+      index += 2;
+      while (index < lines.length && lines[index].includes('|') && lines[index].trim() !== '') {
+        const cells = tableCells(lines[index]);
+        out.push('<tr>', ...headers.map((_, i) => `<td${align(i)}>${inline(cells[i] || '')}</td>`), '</tr>');
+        index += 1;
+      }
+      index -= 1;
+      out.push('</tbody></table>');
+      continue;
+    }
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    const task = line.match(/^\s*[-*]\s+\[([ xX])\]\s+(.*)$/);
     const bullet = line.match(/^\s*[-*]\s+(.*)$/);
     const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
-    if (heading) { closeList(); const level = Math.min(6, heading[1].length + 1); out.push(`<h${level}>${inline(heading[2])}</h${level}>`); }
-    else if (bullet || numbered) {
-      const kind = bullet ? 'ul' : 'ol';
+    if (heading) {
+      closeList();
+      const level = Math.min(6, heading[1].length + 1);
+      const id = headingIds && slug(heading[2]) ? ` id="${slug(heading[2])}"` : '';
+      out.push(`<h${level}${id}>${inline(heading[2])}</h${level}>`);
+    } else if (task || bullet || numbered) {
+      const kind = numbered && !task ? 'ol' : 'ul';
       if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
-      out.push(`<li>${inline((bullet || numbered)[1])}</li>`);
+      if (task) {
+        const checked = task[1].toLowerCase() === 'x';
+        out.push(`<li><input type="checkbox" disabled${checked ? ' checked' : ''}> ${inline(task[2])}</li>`);
+      } else out.push(`<li>${inline((bullet || numbered)[1])}</li>`);
     } else if (line.trim() === '') closeList();
-    else if (line.trim() === '---') { closeList(); out.push('<hr>'); }
+    else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { closeList(); out.push('<hr>'); }
     else if (line.startsWith('> ')) { closeList(); out.push(`<blockquote>${inline(line.slice(2))}</blockquote>`); }
     else { closeList(); out.push(`<p>${inline(line)}</p>`); }
   }
@@ -367,13 +547,31 @@ export function metaTags({ title = '', description = '', url = '', image = '', t
   return lines.join('\n');
 }
 
-export function robotsTxt({ sitemap = '', disallow = '', allowAll = true } = {}) {
-  const lines = ['User-agent: *'];
-  if (allowAll) lines.push('Allow: /');
-  for (const path of String(disallow).split('\n').map((p) => p.trim()).filter(Boolean)) {
-    lines.push(`Disallow: ${path.startsWith('/') ? path : `/${path}`}`);
+export function robotsTxt({
+  sitemap = '', disallow = '', allow = '', allowAll = true,
+  userAgent = '*', crawlDelay = '', blockAll = false,
+} = {}) {
+  const agent = String(userAgent).trim() || '*';
+  if (/[\r\n]/.test(agent)) fail('The user-agent must be one line, like * or Googlebot.');
+  const lines = [`User-agent: ${agent}`];
+  const pathLine = (directive, path) => `${directive}: ${path.startsWith('/') ? path : `/${path}`}`;
+  if (blockAll) {
+    lines.push('Disallow: /');
+  } else {
+    if (allowAll) lines.push('Allow: /');
+    for (const path of String(allow).split('\n').map((p) => p.trim()).filter(Boolean)) lines.push(pathLine('Allow', path));
+    for (const path of String(disallow).split('\n').map((p) => p.trim()).filter(Boolean)) lines.push(pathLine('Disallow', path));
   }
-  if (sitemap.trim()) lines.push('', `Sitemap: ${sitemap.trim()}`);
+  if (String(crawlDelay).trim() !== '') {
+    const delay = num(crawlDelay, 'the crawl delay');
+    if (delay < 0 || delay > 86400) fail('Crawl delay is in seconds, between 0 and 86400.');
+    lines.push(`Crawl-delay: ${delay}`);
+  }
+  const maps = String(sitemap).split('\n').map((s) => s.trim()).filter(Boolean);
+  for (const map of maps) {
+    if (!/^https?:\/\/\S+$/.test(map)) fail('Each sitemap must be a full URL, like https://example.com/sitemap.xml.');
+  }
+  if (maps.length) lines.push('', ...maps.map((map) => `Sitemap: ${map}`));
   return lines.join('\n');
 }
 
@@ -404,13 +602,62 @@ export function compoundInterest(principal, annualRate, years, compoundsPerYear 
   return { final: round(balance), contributed: round(contributed), interest: round(balance - contributed) };
 }
 
+const gradeBand = (percent) => (percent >= 90 ? 'A+' : percent >= 80 ? 'A' : percent >= 70 ? 'B' : percent >= 60 ? 'C' : percent >= 50 ? 'D' : percent >= 40 ? 'E' : 'F');
+
 export function marksPercentage(obtained, total) {
   const o = num(obtained, 'marks obtained'); const t = num(total, 'total marks');
   if (t <= 0) fail('Total marks must be above zero.');
   if (o < 0 || o > t) fail('Marks obtained cannot be below zero or above the total.');
   const percent = (o / t) * 100;
-  const grade = percent >= 90 ? 'A+' : percent >= 80 ? 'A' : percent >= 70 ? 'B' : percent >= 60 ? 'C' : percent >= 50 ? 'D' : percent >= 40 ? 'E' : 'F';
-  return { percent: round(percent), grade, lost: round(t - o) };
+  return { percent: round(percent), grade: gradeBand(percent), lost: round(t - o), obtained: o, total: t };
+}
+
+/** One subject per line: "Math 80/100", "English, 72, 100" or just "80/100". */
+export function marksSubjects(text = '') {
+  needText(text, 'your subjects, one per line, like Math 80/100');
+  const subjects = [];
+  for (const [index, raw] of text.split('\n').entries()) {
+    const line = raw.trim();
+    if (!line) continue;
+    const slash = line.match(/^(.*?)[\s:,-]*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
+    const comma = line.match(/^(.*?)[,:]\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)$/);
+    const match = slash || comma;
+    if (!match) fail(`Line ${index + 1} is not clear. Write it like Math 80/100.`);
+    const obtained = Number(match[2]); const total = Number(match[3]);
+    if (total <= 0 || obtained < 0 || obtained > total) fail(`Line ${index + 1}: marks obtained cannot be below zero or above the total.`);
+    subjects.push({
+      name: match[1].trim() || `Subject ${subjects.length + 1}`,
+      obtained, total, percent: round((obtained / total) * 100), grade: gradeBand((obtained / total) * 100),
+    });
+  }
+  if (!subjects.length) fail('Add at least one subject, like Math 80/100.');
+  const obtained = subjects.reduce((sum, s) => sum + s.obtained, 0);
+  const total = subjects.reduce((sum, s) => sum + s.total, 0);
+  const percent = (obtained / total) * 100;
+  const best = subjects.reduce((a, b) => (b.percent > a.percent ? b : a));
+  const weakest = subjects.reduce((a, b) => (b.percent < a.percent ? b : a));
+  return { subjects, obtained, total, percent: round(percent), grade: gradeBand(percent), best, weakest };
+}
+
+/** Marks still needed, overall or in the remaining paper, to reach a target percent. */
+export function marksNeeded({ total, targetPercent, obtainedSoFar = 0, remainingTotal = '' } = {}) {
+  const t = num(total, 'total marks');
+  const target = num(targetPercent, 'the target percentage');
+  const soFar = num(obtainedSoFar || 0, 'marks obtained so far');
+  if (t <= 0) fail('Total marks must be above zero.');
+  if (target < 0 || target > 100) fail('The target must be between 0 and 100 percent.');
+  if (soFar < 0 || soFar > t) fail('Marks obtained so far cannot be below zero or above the total.');
+  const neededTotal = Math.ceil(((target / 100) * t) * 100) / 100;
+  const stillNeeded = Math.max(0, round(neededTotal - soFar));
+  const result = { neededTotal: round(neededTotal), stillNeeded, alreadyMet: stillNeeded === 0, targetPercent: target, total: t };
+  if (String(remainingTotal).trim() !== '') {
+    const remaining = num(remainingTotal, 'marks in the remaining paper');
+    if (remaining <= 0) fail('Remaining marks must be above zero.');
+    result.remainingTotal = remaining;
+    result.possible = stillNeeded <= remaining;
+    result.percentOfRemaining = round((stillNeeded / remaining) * 100);
+  }
+  return result;
 }
 
 export function cgpa(semesters) {
@@ -423,7 +670,48 @@ export function cgpa(semesters) {
     if (c <= 0) fail(`Semester ${i + 1} credit hours must be above zero.`);
     points += g * c; credits += c;
   }
-  return { cgpa: round(points / credits), totalCredits: credits, semesters: rows.length };
+  const value = points / credits;
+  return {
+    cgpa: round(value), totalCredits: credits, semesters: rows.length,
+    percentage: round((value / 4) * 100), grade: gradeBand((value / 4) * 100),
+  };
+}
+
+export const GRADE_POINTS = { 'A+': 4, A: 4, 'A-': 3.7, 'B+': 3.3, B: 3, 'B-': 2.7, 'C+': 2.3, C: 2, 'C-': 1.7, 'D+': 1.3, D: 1, F: 0 };
+/** Course mode: rows of { grade: 'A' | '3.7', credits } for one term or a whole degree. */
+export function cgpaFromCourses(courses) {
+  const rows = (courses || []).filter((c) => String(c.grade ?? '').trim() !== '' || String(c.credits ?? '').trim() !== '');
+  if (!rows.length) fail('Add at least one course with its grade and credit hours.');
+  let points = 0; let credits = 0;
+  for (const [index, row] of rows.entries()) {
+    const gradeText = String(row.grade ?? '').trim().toUpperCase();
+    const point = gradeText in GRADE_POINTS ? GRADE_POINTS[gradeText] : num(gradeText, `course ${index + 1} grade`);
+    if (point < 0 || point > 4) fail(`Course ${index + 1}: use a letter grade like A or B+, or grade points between 0 and 4.`);
+    const c = num(row.credits, `course ${index + 1} credit hours`);
+    if (c <= 0) fail(`Course ${index + 1} credit hours must be above zero.`);
+    points += point * c; credits += c;
+  }
+  const value = points / credits;
+  return {
+    cgpa: round(value), totalCredits: credits, courses: rows.length,
+    percentage: round((value / 4) * 100), grade: gradeBand((value / 4) * 100),
+  };
+}
+
+/** What GPA is needed over the remaining credits to finish at a target CGPA. */
+export function cgpaTarget({ currentCgpa, completedCredits, remainingCredits, targetCgpa } = {}) {
+  const current = num(currentCgpa, 'your current CGPA');
+  const done = num(completedCredits, 'completed credit hours');
+  const remaining = num(remainingCredits, 'remaining credit hours');
+  const target = num(targetCgpa, 'the target CGPA');
+  if (current < 0 || current > 4 || target < 0 || target > 4) fail('CGPA values must be between 0 and 4.');
+  if (done < 0 || remaining <= 0) fail('Remaining credit hours must be above zero.');
+  const required = (target * (done + remaining) - current * done) / remaining;
+  return {
+    requiredGpa: round(required), possible: required <= 4, alreadySecured: required <= 0,
+    bestPossible: round((current * done + 4 * remaining) / (done + remaining)),
+    targetCgpa: target, totalCredits: done + remaining,
+  };
 }
 
 export function dateDifference(fromValue, toValue) {
@@ -447,26 +735,81 @@ export function dateDifference(fromValue, toValue) {
 }
 
 const gcd = (a, b) => (b === 0 ? a : gcd(b, a % b));
-export function aspectRatio(width, height, newWidth = '') {
+const COMMON_RATIOS = [[1, 1], [4, 3], [3, 2], [16, 9], [16, 10], [21, 9], [3, 4], [2, 3], [9, 16], [4, 5], [5, 4], [2, 1], [1, 2]];
+export function aspectRatio(width, height, newWidth = '', newHeight = '') {
   const w = num(width, 'the width'); const h = num(height, 'the height');
   if (w <= 0 || h <= 0) fail('Width and height must be above zero.');
   const divisor = Number.isInteger(w) && Number.isInteger(h) ? gcd(w, h) : 1;
-  const result = { ratio: `${round(w / divisor, 2)}:${round(h / divisor, 2)}`, decimal: round(w / h, 4) };
+  const decimal = w / h;
+  const nearest = COMMON_RATIOS.reduce((best, [rw, rh]) => (
+    Math.abs(Math.log(decimal / (rw / rh))) < Math.abs(Math.log(decimal / (best[0] / best[1]))) ? [rw, rh] : best
+  ));
+  const result = {
+    ratio: `${round(w / divisor, 2)}:${round(h / divisor, 2)}`, decimal: round(decimal, 4),
+    orientation: w > h ? 'landscape' : w < h ? 'portrait' : 'square',
+    nearestCommon: `${nearest[0]}:${nearest[1]}`,
+    megapixels: round((w * h) / 1e6, 2),
+  };
   if (String(newWidth).trim() !== '') {
     const nw = num(newWidth, 'the new width');
     if (nw <= 0) fail('The new width must be above zero.');
     result.newHeight = round((nw * h) / w, 2);
+    result.scalePercent = round((nw / w) * 100, 1);
+  }
+  if (String(newHeight).trim() !== '') {
+    const nh = num(newHeight, 'the new height');
+    if (nh <= 0) fail('The new height must be above zero.');
+    result.newWidth = round((nh * w) / h, 2);
+    result.scalePercent = round((nh / h) * 100, 1);
   }
   return result;
 }
 
-export const FILE_SIZE_UNITS = { B: 1, KB: 1000, MB: 1000 ** 2, GB: 1000 ** 3, TB: 1000 ** 4, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3 };
+/** Largest size with the same ratio that fits inside a box (for thumbnails, uploads). */
+export function aspectFit(width, height, maxWidth, maxHeight, { allowUpscale = false } = {}) {
+  const w = num(width, 'the width'); const h = num(height, 'the height');
+  const maxW = num(maxWidth, 'the maximum width'); const maxH = num(maxHeight, 'the maximum height');
+  if (w <= 0 || h <= 0 || maxW <= 0 || maxH <= 0) fail('All sizes must be above zero.');
+  let scale = Math.min(maxW / w, maxH / h);
+  if (!allowUpscale) scale = Math.min(1, scale);
+  return {
+    width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)),
+    scalePercent: round(scale * 100, 1), ratio: aspectRatio(w, h).ratio,
+  };
+}
+
+export const FILE_SIZE_UNITS = {
+  B: 1, KB: 1000, MB: 1000 ** 2, GB: 1000 ** 3, TB: 1000 ** 4, PB: 1000 ** 5,
+  KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3, TiB: 1024 ** 4,
+};
+export function humanFileSize(bytes) {
+  const b = num(bytes, 'the size in bytes');
+  if (b < 0) fail('File size cannot be negative.');
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+  let value = b; let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit += 1; }
+  return `${round(value, value >= 100 || unit === 0 ? 0 : 2)} ${units[unit]}`;
+}
 export function convertFileSize(value, from, to) {
   const v = num(value, 'the file size');
   if (v < 0) fail('File size cannot be negative.');
   if (!(from in FILE_SIZE_UNITS) || !(to in FILE_SIZE_UNITS)) fail('Choose both units from the lists.');
   const bytes = v * FILE_SIZE_UNITS[from];
-  return { result: bytes / FILE_SIZE_UNITS[to], bytes, bits: bytes * 8 };
+  const all = Object.fromEntries(Object.entries(FILE_SIZE_UNITS).map(([unit, size]) => [unit, bytes / size]));
+  return { result: bytes / FILE_SIZE_UNITS[to], bytes, bits: bytes * 8, all, human: humanFileSize(bytes) };
+}
+
+/** Transfer time for a file at a connection speed in megabits per second. */
+export function downloadTime(value, unit, megabitsPerSecond) {
+  const { bytes, human } = convertFileSize(value, unit, 'B');
+  const mbps = num(megabitsPerSecond, 'the speed in Mbps');
+  if (mbps <= 0) fail('Speed must be above zero Mbps.');
+  const seconds = (bytes * 8) / (mbps * 1e6);
+  const whole = Math.round(seconds);
+  const label = whole < 60 ? `${whole} sec`
+    : whole < 3600 ? `${Math.floor(whole / 60)} min ${whole % 60} sec`
+      : `${Math.floor(whole / 3600)} hr ${Math.floor((whole % 3600) / 60)} min`;
+  return { seconds: round(seconds, 1), label, human, megabits: round((bytes * 8) / 1e6, 2) };
 }
 
 /* ---------------- Creator ---------------- */
@@ -489,27 +832,65 @@ export function usernames(name = '', count = 12) {
   return [...ideas].slice(0, Math.min(40, Math.max(1, Math.floor(num(count, 'how many ideas')))));
 }
 
-export function bioIdeas({ name = '', role = '', city = '', tone = 'professional' } = {}) {
+/** One number per line; bad lines are reported, good ones still produce links. */
+export function whatsappLinks(text = '', message = '') {
+  needText(text, 'WhatsApp numbers, one per line, with country code');
+  const links = []; const errors = [];
+  for (const [index, raw] of text.split('\n').entries()) {
+    const phone = raw.trim();
+    if (!phone) continue;
+    try { links.push({ phone, link: whatsappLink(phone, message) }); }
+    catch (e) { errors.push({ line: index + 1, phone, message: e.message }); }
+  }
+  if (!links.length && !errors.length) fail('Add at least one number with its country code.');
+  return { links, errors };
+}
+
+export const BIO_LIMITS = { instagram: 150, x: 160, tiktok: 80, linkedin: 220, general: 280 };
+export function bioIdeas({
+  name = '', role = '', city = '', tone = 'professional', platform = 'general', skill = '', cta = '',
+} = {}) {
   if (!name.trim() || !role.trim()) fail('Enter your name and what you do.');
+  if (!(platform in BIO_LIMITS)) fail('Choose a platform from the list.');
   const place = city.trim() ? ` in ${city.trim()}` : '';
+  const skillPart = skill.trim() ? ` · ${skill.trim()}` : '';
+  const ctaPart = cta.trim() ? ` ${cta.trim().replace(/\.?$/, '.')}` : '';
+  const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   const sets = {
     professional: [
-      `${name.trim()} | ${role.trim()}${place}. Helping brands and people grow with honest work.`,
-      `${role.trim()}${place}. Open for projects and collaborations.`,
-      `I am ${name.trim()}, a ${role.trim()}${place}. Quality work, clear communication, on-time delivery.`,
+      `${name.trim()} | ${cap(role.trim())}${place}${skillPart}. Helping brands and people grow with honest work.${ctaPart}`,
+      `${cap(role.trim())}${place}${skillPart}. Open for projects and collaborations.${ctaPart}`,
+      `I am ${name.trim()}, a ${role.trim()}${place}. Quality work, clear communication, on-time delivery.${ctaPart}`,
     ],
     friendly: [
-      `Hi, I am ${name.trim()}! ${role.trim()}${place}. Let us build something good together.`,
-      `${role.trim()} by day, learner always${place}. Say hello in the messages.`,
-      `${name.trim()} here. I help people as a ${role.trim()}${place}, one project at a time.`,
+      `Hi, I am ${name.trim()}! ${cap(role.trim())}${place}${skillPart}. Let us build something good together.${ctaPart}`,
+      `${cap(role.trim())} by day, learner always${place}. Say hello in the messages.${ctaPart}`,
+      `${name.trim()} here. I help people as a ${role.trim()}${place}, one project at a time.${ctaPart}`,
+    ],
+    creative: [
+      `${name.trim()} — turning ideas into results as a ${role.trim()}${place}${skillPart}.${ctaPart}`,
+      `Less talk, more building. ${cap(role.trim())}${place}${skillPart}.${ctaPart}`,
+      `${cap(role.trim())}${place}. I make the complicated feel simple.${ctaPart}`,
     ],
     short: [
-      `${name.trim()} · ${role.trim()}${place}`,
-      `${role.trim()}${place} · DM for work`,
+      `${name.trim()} · ${role.trim()}${place}${skillPart}`,
+      `${cap(role.trim())}${place} · DM for work`,
       `${name.trim()} | ${role.trim()} | Open to work`,
     ],
   };
-  return sets[tone] || fail('Choose a tone from the list.');
+  if (!(sets[tone])) fail('Choose a tone from the list.');
+  const limit = BIO_LIMITS[platform];
+  // Trim at a word boundary so a bio never ends mid-word on the platform.
+  return sets[tone].map((bio) => {
+    if (bio.length <= limit) return bio;
+    const cut = bio.slice(0, limit);
+    const lastSpace = cut.lastIndexOf(' ');
+    let trimmed = (lastSpace > limit * 0.6 ? cut.slice(0, lastSpace) : cut).replace(/[\s|·,-]+$/, '');
+    // Avoid ending on a stub of the last sentence ("... React. DM").
+    const lastSentence = trimmed.lastIndexOf('. ');
+    if (lastSentence > limit * 0.5 && trimmed.length - lastSentence < 24) trimmed = trimmed.slice(0, lastSentence + 1);
+    return trimmed;
+  });
 }
 
 export function gradientCss(from = '#0ea5e9', to = '#1e3a8a', angle = 90) {
