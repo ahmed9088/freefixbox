@@ -46,13 +46,13 @@ export function YoutubeTitleGenerator() {
  * code and the Download button are on screen on first load, including in
  * the static HTML. The PNG is generated on click at the chosen size.
  */
-function QrPreview({ value, size, fileName, alt, emptyText }: {
-  value: string; size: string; fileName: string; alt: string; emptyText: string;
+function QrPreview({ value, size, fileName, alt, emptyText, color='#0b2a4a', bg='#ffffff', logo='' }: {
+  value: string; size: string; fileName: string; alt: string; emptyText: string; color?: string; bg?: string; logo?: string;
 }) {
   const qr = useMemo(() => {
     if (!value) return null;
     try {
-      const created = QRCode.create(value, { errorCorrectionLevel: 'M' });
+      const created = QRCode.create(value, { errorCorrectionLevel: logo ? 'H' : 'M' });
       const { size: modules, data } = created.modules;
       let path = '';
       for (let y = 0; y < modules; y += 1) {
@@ -69,10 +69,10 @@ function QrPreview({ value, size, fileName, alt, emptyText }: {
     } catch {
       return 'too-long' as const;
     }
-  }, [value]);
+  }, [value, logo]);
 
   const download = async () => {
-    const url = await QRCode.toDataURL(value, { width: Number(size), margin: 4, errorCorrectionLevel: 'M' });
+    let url = await QRCode.toDataURL(value, { width: Number(size), margin: 4, errorCorrectionLevel: logo ? 'H' : 'M', color:{dark:color,light:bg} }); if(logo){const img=new Image();await new Promise(r=>{img.onload=r;img.src=url;});const c=document.createElement('canvas');c.width=c.height=Number(size);const x=c.getContext('2d')!;x.drawImage(img,0,0);const li=new Image();await new Promise(r=>{li.onload=r;li.src=logo;});const s=Number(size)*0.2;x.fillStyle=bg;x.fillRect((Number(size)-s)/2,(Number(size)-s)/2,s,s);x.drawImage(li,(Number(size)-s)/2,(Number(size)-s)/2,s,s);url=c.toDataURL('image/png');}
     const link = document.createElement('a');
     link.href = url;
     link.download = fileName;
@@ -93,8 +93,8 @@ function QrPreview({ value, size, fileName, alt, emptyText }: {
           role="img"
           aria-label={alt}
         >
-          <rect x={-4} y={-4} width={qr.modules + 8} height={qr.modules + 8} fill="#ffffff" />
-          <path d={qr.path} fill="#0b2a4a" />
+          <rect x={-4} y={-4} width={qr.modules + 8} height={qr.modules + 8} fill={bg} />
+          <path d={qr.path} fill={color} />{logo&&<image href={logo} x={qr.modules*0.4} y={qr.modules*0.4} width={qr.modules*0.2} height={qr.modules*0.2} preserveAspectRatio="xMidYMid slice"/>}
         </svg>
       ) : (
         <div className="qr-preview qr-empty" aria-live="polite">{emptyText}</div>
@@ -115,56 +115,54 @@ function QrPreview({ value, size, fileName, alt, emptyText }: {
 }
 
 export function QrCodeGenerator({ preset }: { preset?: Preset }) {
-  const whatsappMode = preset?.mode === 'whatsapp';
-  const [phone, setPhone] = useState('');
-  const [message, setMessage] = useState('');
-  const [text, setText] = useState('https://www.itsahmed.tech');
-  const [size, setSize] = useState('512');
-
-  const qrValue = whatsappMode
-    ? (() => { try { return whatsappQrLink(phone, message); } catch { return ''; } })()
-    : text.trim();
-
-  return (
-    <div className="tool">
-      {whatsappMode ? (
-        <>
-          <div className="field">
-            <label htmlFor="qr-phone">WhatsApp number with country code</label>
-            <input id="qr-phone" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+92 300 1234567" />
-            <span className="muted">Scanning opens a chat with this number. The code never expires.</span>
-          </div>
-          <div className="field">
-            <label htmlFor="qr-message">Pre-filled message (optional)</label>
-            <input id="qr-message" type="text" value={message} onChange={(e) => setMessage(e.target.value)} placeholder="Hello, I saw your shop poster" />
-          </div>
-          {phone.trim() && !qrValue && <p className="tool-error" role="alert">Type the number with country code, for example +92 300 1234567.</p>}
-        </>
-      ) : (
-        <div className="field">
-          <label htmlFor="qr-input">Link or text for the QR code</label>
-          <textarea id="qr-input" rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="https://example.com" />
-        </div>
-      )}
-      <div className="field">
-        <label htmlFor="qr-size">Download size</label>
-        <select id="qr-size" value={size} onChange={(e) => setSize(e.target.value)}>
-          <option value="256">Small, 256 px</option>
-          <option value="512">Medium, 512 px</option>
-          <option value="1024">Large, 1024 px</option>
-        </select>
-      </div>
-      <QrPreview
-        value={qrValue}
-        size={size}
-        fileName="freefixbox-qr.png"
-        alt="QR code preview for the text you entered"
-        emptyText={whatsappMode ? 'Your QR code will appear here once you add a number.' : 'Your QR code will appear here once you add a link or text.'}
-      />
-      {qrValue && <p className="muted">This QR code never expires. It holds your text directly, with no tracking link in between.</p>}
-      <Actions copyText={qrValue} copyLabel="Copy text" onReset={() => { setText(''); setPhone(''); setMessage(''); setSize('512'); }} />
+  const [mode,setMode]=useState(preset?.mode==='whatsapp'?'whatsapp':'url');
+  const [text,setText]=useState('https://www.itsahmed.tech');
+  const [phone,setPhone]=useState(''); const [message,setMessage]=useState('');
+  const [name,setName]=useState(''); const [email,setEmail]=useState(''); const [subject,setSubject]=useState('');
+  const [ssid,setSsid]=useState(''); const [password,setPassword]=useState('');
+  const [lat,setLat]=useState(''); const [lng,setLng]=useState('');
+  const [size,setSize]=useState('1024'); const [color,setColor]=useState('#0b2a4a'); const [bg,setBg]=useState('#ffffff');
+  const [logo,setLogo]=useState(''); const [decoded,setDecoded]=useState(''); const [decodeError,setDecodeError]=useState('');
+  const esc=(v:string)=>v.replace(/([\\;,:\"])/g,'\\$1');
+  let qrValue='';
+  try{
+    if(mode==='url') qrValue=text.trim()?( /^https?:\/\//i.test(text.trim())?text.trim():'https://'+text.trim()):'';
+    else if(mode==='text'||mode==='image') qrValue=text.trim();
+    else if(mode==='whatsapp') qrValue=phone?whatsappQrLink(phone,message):'';
+    else if(mode==='wifi') qrValue=ssid?wifiQrPayload({ssid,password,security:'WPA',hidden:false}):'';
+    else if(mode==='email') qrValue=email?`mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(message)}`:'';
+    else if(mode==='sms') qrValue=phone?`sms:${phone}?&body=${encodeURIComponent(message)}`:'';
+    else if(mode==='phone') qrValue=phone?`tel:${phone.replace(/\s/g,'')}`:'';
+    else if(mode==='location') qrValue=lat&&lng?`geo:${lat},${lng}`:'';
+    else if(mode==='vcard') qrValue=name?`BEGIN:VCARD\nVERSION:3.0\nFN:${esc(name)}\nTEL:${phone}\nEMAIL:${email}\nURL:${text}\nEND:VCARD`:'';
+  }catch{qrValue='';}
+  const onLogo=(f?:File)=>{if(!f)return;const r=new FileReader();r.onload=()=>setLogo(String(r.result));r.readAsDataURL(f);};
+  const decode=async(f?:File)=>{if(!f)return;setDecodeError('');try{const BD=(window as any).BarcodeDetector;if(!BD)throw new Error('QR scanning from an image is not supported in this browser. Try Chrome or Edge.');const bmp=await createImageBitmap(f);const codes=await new BD({formats:['qr_code']}).detect(bmp);if(!codes.length)throw new Error('No QR code was found in that image.');setDecoded(codes[0].rawValue);}catch(e){setDecodeError(e instanceof Error?e.message:'Could not read that QR code.');}};
+  const downloadSvg=async()=>{const svg=await QRCode.toString(qrValue,{type:'svg',margin:4,color:{dark:color,light:bg},errorCorrectionLevel:logo?'H':'M'});const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));a.download='freefixbox-qr.svg';a.click();};
+  return <div className="tool">
+    <div className="field"><label htmlFor="qr-mode">QR code type</label><select id="qr-mode" value={mode} onChange={e=>setMode(e.target.value)}>
+      <option value="url">Website link</option><option value="text">Plain text</option><option value="wifi">Wi-Fi</option><option value="whatsapp">WhatsApp chat</option><option value="vcard">Contact card</option><option value="email">Email</option><option value="sms">SMS</option><option value="phone">Phone call</option><option value="location">Map location</option><option value="image">Image link</option>
+    </select><span className="muted">One tool for every QR job. The code holds the details directly and never expires.</span></div>
+    {(mode==='url'||mode==='text'||mode==='image'||mode==='vcard')&&<div className="field"><label>{mode==='image'?'Image link':mode==='vcard'?'Website (optional)':'Link or text'}</label><textarea rows={3} value={text} onChange={e=>setText(e.target.value)} placeholder={mode==='image'?'Paste a public image link. A photo itself cannot fit inside a QR code.':'https://example.com'}/></div>}
+    {mode==='wifi'&&<><div className="field"><label>Wi-Fi network name</label><input value={ssid} onChange={e=>setSsid(e.target.value)}/></div><div className="field"><label>Wi-Fi password</label><input value={password} onChange={e=>setPassword(e.target.value)} autoComplete="off"/></div></>}
+    {(mode==='whatsapp'||mode==='sms'||mode==='phone'||mode==='vcard')&&<div className="field"><label>Phone number with country code</label><input type="tel" value={phone} onChange={e=>setPhone(e.target.value)} placeholder="+92 300 1234567"/></div>}
+    {(mode==='whatsapp'||mode==='sms'||mode==='email')&&<div className="field"><label>Message</label><textarea rows={3} value={message} onChange={e=>setMessage(e.target.value)}/></div>}
+    {(mode==='email'||mode==='vcard')&&<div className="field"><label>Email address</label><input type="email" value={email} onChange={e=>setEmail(e.target.value)}/></div>}
+    {mode==='email'&&<div className="field"><label>Subject</label><input value={subject} onChange={e=>setSubject(e.target.value)}/></div>}
+    {mode==='vcard'&&<div className="field"><label>Full name</label><input value={name} onChange={e=>setName(e.target.value)}/></div>}
+    {mode==='location'&&<div className="field-row"><div className="field"><label>Latitude</label><input value={lat} onChange={e=>setLat(e.target.value)} placeholder="25.3960"/></div><div className="field"><label>Longitude</label><input value={lng} onChange={e=>setLng(e.target.value)} placeholder="68.3578"/></div></div>}
+    <div className="field-row">
+      <div className="field"><label>Download size</label><select value={size} onChange={e=>setSize(e.target.value)}><option value="512">512 px</option><option value="1024">1024 px</option><option value="2048">2048 px, print</option></select></div>
+      <div className="field"><label>Code colour</label><input type="color" value={color} onChange={e=>setColor(e.target.value)}/></div>
+      <div className="field"><label>Background</label><input type="color" value={bg} onChange={e=>setBg(e.target.value)}/></div>
+      <div className="field"><label>Centre logo (optional)</label><input type="file" accept="image/*" onChange={e=>onLogo(e.target.files?.[0])}/></div>
     </div>
-  );
+    <QrPreview value={qrValue} size={size} fileName="freefixbox-qr.png" alt="QR code preview" emptyText="Fill the details above and your QR code will appear here." color={color} bg={bg} logo={logo}/>
+    {qrValue&&<div className="tool-actions"><button type="button" className="btn btn-ghost" onClick={()=>void downloadSvg()}>Download SVG</button></div>}
+    <div className="field"><label>Read a QR code from an image</label><input type="file" accept="image/*" onChange={e=>void decode(e.target.files?.[0])}/><span className="muted">The image stays on your device.</span></div>
+    <ErrorBox message={decodeError}/>{decoded&&<OutputArea id="qr-decoded" label="QR code contents" value={decoded} rows={3}/>}
+    <Actions copyText={decoded||qrValue} copyLabel="Copy contents" onReset={()=>{setText('');setPhone('');setMessage('');setLogo('');setDecoded('');}}/>
+  </div>;
 }
 
 export function WifiQrGenerator({ preset }: { preset?: Preset }) {
