@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { downloadName, formatBytes, parsePageRanges } from '@/lib/fileLogic';
+import { downloadName, formatBytes, parsePageRanges, splitPageGroups } from '@/lib/fileLogic';
 import { loadImage, canvasToBlob, drawToCanvas } from '@/lib/imageEngine';
 import { ErrorBox } from './shared';
 import { FileDrop, FileList, PdfEngineFirstUseNote, ResultList, picked, useBusy, type PickedFile, type ResultItem } from './fileShared';
@@ -63,14 +63,29 @@ export function MergePdf() {
   const { busy, error, run } = useBusy();
   return (
     <div className="tool">
-      <FileDrop label="Add PDF files to merge" accept={PDF_ACCEPT} multiple hint="Two or more PDFs. Use Up and Down to set the order." onFiles={onFiles} />
+      <FileDrop label="Add PDFs or images to merge" accept={`${PDF_ACCEPT},image/jpeg,image/png,image/webp`} multiple hint="Two or more files. Images become one page each, in the order shown. Use Up and Down to reorder." onFiles={onFiles} />
       <FileList items={items} onRemove={remove} onMove={move} />
       <ErrorBox message={error} />
       <button type="button" className="btn" disabled={busy} aria-label="Merge PDFs"
         onClick={() => run(async () => {
-          requirePdf(items, 2);
+          if (items.length < 2) throw new Error('Add at least two files to merge.');
           const engine = await pdf();
-          const merged = await engine.mergePdfs(await Promise.all(items.map(({ file }) => bytesOf(file))));
+          const parts: Uint8Array[] = [];
+          for (const { file } of items) {
+            if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') { parts.push(await bytesOf(file)); continue; }
+            if (!file.type.startsWith('image/')) throw new Error(`"${file.name}" is not a PDF or an image.`);
+            let bytes: Uint8Array; let type: 'jpg' | 'png';
+            if (file.type === 'image/jpeg') { bytes = await bytesOf(file); type = 'jpg'; }
+            else if (file.type === 'image/png') { bytes = await bytesOf(file); type = 'png'; }
+            else {
+              const image = await loadImage(file);
+              const blob = await canvasToBlob(drawToCanvas(image.bitmap, image.width, image.height, { whiteBackground: true }), 'jpg', 0.92);
+              bytes = new Uint8Array(await blob.arrayBuffer()); type = 'jpg';
+              image.bitmap.close();
+            }
+            parts.push(await engine.imagesToPdf([{ bytes, type }], { pageSize: 'a4' }));
+          }
+          const merged = await engine.mergePdfs(parts);
           const total = items.reduce((sum, x) => sum + x.file.size, 0);
           setResults([{ name: 'freefixbox-merged.pdf', blob: pdfBlob(merged), note: `${items.length} files, ${formatBytes(total)} to ${formatBytes(merged.byteLength)}` }]);
         })}>
@@ -84,6 +99,8 @@ export function MergePdf() {
 export function SplitPdf() {
   const { items, results, setResults, onFiles, remove } = useFiles(false);
   const [ranges, setRanges] = useState('');
+  const [mode, setMode] = useState('ranges');
+  const [every, setEvery] = useState(2);
   const { busy, error, setError, run } = useBusy();
   const pages = usePageCount(items, setError);
   return (
@@ -91,11 +108,32 @@ export function SplitPdf() {
       <FileDrop label="Add a PDF to split" accept={PDF_ACCEPT} hint="One PDF. Pick the pages you want to keep." onFiles={onFiles} />
       <FileList items={items} onRemove={remove} />
       {pages > 0 && <p className="muted" aria-live="polite">This PDF has {pages} page{pages === 1 ? '' : 's'}.</p>}
-      <div className="field">
-        <label htmlFor="split-ranges">Pages to extract</label>
-        <input id="split-ranges" type="text" placeholder="For example 1-3, 5" value={ranges}
-          onChange={(e) => setRanges(e.target.value)} />
-        <span className="muted">Ranges and single pages, separated by commas. The pages come out as one new PDF.</span>
+      <div className="field-row">
+        <div className="field">
+          <label htmlFor="split-mode">How to split</label>
+          <select id="split-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
+            <option value="ranges">Pick pages, one file</option>
+            <option value="each-page">Every page as its own file</option>
+            <option value="every-n">Every few pages as a file</option>
+            <option value="halves">Two halves</option>
+            <option value="odd">Odd pages only</option>
+            <option value="even">Even pages only</option>
+          </select>
+        </div>
+        {mode === 'ranges' && (
+          <div className="field">
+            <label htmlFor="split-ranges">Pages to extract</label>
+            <input id="split-ranges" type="text" placeholder="For example 1-3, 5" value={ranges}
+              onChange={(e) => setRanges(e.target.value)} />
+            <span className="muted">Ranges and single pages, separated by commas.</span>
+          </div>
+        )}
+        {mode === 'every-n' && (
+          <div className="field">
+            <label htmlFor="split-every">Pages in each file</label>
+            <input id="split-every" type="number" min={1} max={500} value={every} onChange={(e) => setEvery(Number(e.target.value))} />
+          </div>
+        )}
       </div>
       <ErrorBox message={error} />
       <button type="button" className="btn" disabled={busy} aria-label="Extract pages"
@@ -104,15 +142,22 @@ export function SplitPdf() {
           const engine = await pdf();
           const bytes = await bytesOf(items[0].file);
           const total = pages || await engine.pdfPageCount(bytes);
-          const indices = parsePageRanges(ranges, total);
-          const out = await engine.extractPdfPages(bytes, indices);
-          setResults([{
-            name: downloadName(items[0].file.name, `pages-${indices.map((i) => i + 1).join('-')}`, 'pdf'),
-            blob: pdfBlob(out),
-            note: `${indices.length} of ${total} pages, ${formatBytes(out.byteLength)}`,
-          }]);
+          const groups = splitPageGroups(total, { mode, ranges, every });
+          if (groups.length > 100) throw new Error('That makes over 100 files. Split in smaller batches so your device stays responsive.');
+          const out: ResultItem[] = [];
+          for (const [n, indices] of groups.entries()) {
+            const part = await engine.extractPdfPages(bytes, indices);
+            out.push({
+              name: groups.length === 1
+                ? downloadName(items[0].file.name, `pages-${indices.map((i) => i + 1).join('-')}`, 'pdf')
+                : downloadName(items[0].file.name, `part-${n + 1}-pages-${indices[0] + 1}-${indices[indices.length - 1] + 1}`, 'pdf'),
+              blob: pdfBlob(part),
+              note: `${indices.length} of ${total} pages, ${formatBytes(part.byteLength)}`,
+            });
+          }
+          setResults(out);
         })}>
-        {busy ? 'Extracting...' : 'Extract pages'}
+        {busy ? 'Splitting...' : 'Split PDF'}
       </button>
       <ResultList results={results} />
     </div>
@@ -144,12 +189,22 @@ export function OrganizePdf() {
               <span className="file-actions">
                 <button type="button" className="btn btn-ghost btn-small" aria-label={`Move page ${page + 1} earlier`} disabled={i === 0} onClick={() => movePage(i, -1)}>Up</button>
                 <button type="button" className="btn btn-ghost btn-small" aria-label={`Move page ${page + 1} later`} disabled={i === order.length - 1} onClick={() => movePage(i, 1)}>Down</button>
+                <button type="button" className="btn btn-ghost btn-small" aria-label={`Duplicate page ${page + 1}`}
+                  onClick={() => setOrder((prev) => [...prev.slice(0, i + 1), page, ...prev.slice(i + 1)])}>Copy</button>
                 <button type="button" className="btn btn-ghost btn-small" aria-label={`Delete page ${page + 1}`}
                   onClick={() => setOrder((prev) => prev.filter((_, x) => x !== i))}>Delete</button>
               </span>
             </li>
           ))}
         </ul>
+      )}
+      {order.length > 1 && (
+        <div className="chip-row" role="group" aria-label="Quick page actions">
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder((prev) => [...prev].reverse())}>Reverse all</button>
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder(Array.from({ length: pages }, (_, i) => i))}>Reset order</button>
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder((prev) => prev.filter((pg) => pg % 2 === 0))}>Keep odd pages</button>
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder((prev) => prev.filter((pg) => pg % 2 === 1))}>Keep even pages</button>
+        </div>
       )}
       {pages > 0 && order.length === 0 && <p className="muted">All pages deleted. Add the PDF again to start over.</p>}
       <ErrorBox message={error} />
@@ -175,7 +230,10 @@ export function OrganizePdf() {
 export function SignPdf() {
   const { items, results, setResults, onFiles, remove } = useFiles(false);
   const [typed, setTyped] = useState('');
-  const [mode, setMode] = useState<'draw' | 'type'>('draw');
+  const [mode, setMode] = useState<'draw' | 'type' | 'upload'>('draw');
+  const [sigFile, setSigFile] = useState<File | null>(null);
+  const [allPages, setAllPages] = useState(false);
+  const [sigSize, setSigSize] = useState(36);
   const [page, setPage] = useState(1);
   const [position, setPosition] = useState('bottom-right');
   const [hasDrawing, setHasDrawing] = useState(false);
@@ -203,6 +261,7 @@ export function SignPdf() {
       <div className="chip-row" role="group" aria-label="Signature style">
         <button type="button" className={`btn btn-ghost btn-small${mode === 'draw' ? ' chip-active' : ''}`} aria-pressed={mode === 'draw'} onClick={() => setMode('draw')}>Draw it</button>
         <button type="button" className={`btn btn-ghost btn-small${mode === 'type' ? ' chip-active' : ''}`} aria-pressed={mode === 'type'} onClick={() => setMode('type')}>Type it</button>
+        <button type="button" className={`btn btn-ghost btn-small${mode === 'upload' ? ' chip-active' : ''}`} aria-pressed={mode === 'upload'} onClick={() => setMode('upload')}>Upload image</button>
       </div>
       {mode === 'draw' ? (
         <div className="field">
@@ -229,6 +288,13 @@ export function SignPdf() {
           />
           <button type="button" className="btn btn-ghost btn-small" aria-label="Clear signature" onClick={clearPad}>Clear</button>
         </div>
+      ) : mode === 'upload' ? (
+        <div className="field">
+          <label htmlFor="sign-upload">Signature image (JPG or PNG)</label>
+          <input id="sign-upload" type="file" accept="image/jpeg,image/png"
+            onChange={(e) => setSigFile(e.target.files?.[0] || null)} />
+          <span className="muted">{sigFile ? sigFile.name : 'A clear photo or scan of your signature on white paper works well.'}</span>
+        </div>
       ) : (
         <div className="field">
           <label htmlFor="sign-typed">Your name</label>
@@ -238,7 +304,7 @@ export function SignPdf() {
       <div className="field-row">
         <div className="field">
           <label htmlFor="sign-page">Page number</label>
-          <input id="sign-page" type="number" min={1} max={pages || undefined} value={page} onChange={(e) => setPage(Number(e.target.value))} />
+          <input id="sign-page" type="number" min={1} max={pages || undefined} value={page} disabled={allPages} onChange={(e) => setPage(Number(e.target.value))} />
         </div>
         <div className="field">
           <label htmlFor="sign-position">Position</label>
@@ -246,8 +312,18 @@ export function SignPdf() {
             <option value="bottom-right">Bottom right</option>
             <option value="bottom-left">Bottom left</option>
             <option value="bottom-centre">Bottom centre</option>
+            <option value="top-right">Top right</option>
+            <option value="top-left">Top left</option>
           </select>
         </div>
+        <div className="field">
+          <label htmlFor="sign-size">Signature width: {sigSize}% of page</label>
+          <input id="sign-size" type="range" min={15} max={70} value={sigSize} onChange={(e) => setSigSize(Number(e.target.value))} />
+        </div>
+        <label className="check">
+          <input type="checkbox" checked={allPages} onChange={(e) => setAllPages(e.target.checked)} />
+          Put it on every page
+        </label>
       </div>
       <p className="muted">This adds a visual signature stamp. It is not a certified digital signature.</p>
       <ErrorBox message={error} />
@@ -256,20 +332,27 @@ export function SignPdf() {
           requirePdf(items);
           const engine = await pdf();
           let pngBytes: Uint8Array | null = null;
+          let jpgBytes: Uint8Array | null = null;
+          if (mode === 'upload') {
+            if (!sigFile) throw new Error('Choose your signature image first.');
+            const bytes = await bytesOf(sigFile);
+            if (sigFile.type === 'image/png') pngBytes = bytes; else jpgBytes = bytes;
+          }
           if (mode === 'draw') {
             if (!hasDrawing || !canvasRef.current) throw new Error('Draw your signature in the box first, or switch to Type it.');
             const blob = await new Promise<Blob | null>((resolve) => canvasRef.current!.toBlob(resolve, 'image/png'));
             if (!blob) throw new Error('The signature could not be saved. Please draw it again.');
             pngBytes = new Uint8Array(await blob.arrayBuffer());
           }
-          const x = position === 'bottom-left' ? 0.06 : position === 'bottom-centre' ? 0.33 : 0.58;
+          const x = position.endsWith('left') ? 0.06 : position === 'bottom-centre' ? 0.33 : 0.58;
           const out = await engine.signPdf(await bytesOf(items[0].file), {
-            pngBytes, text: typed, pageIndex: page - 1, x, y: 0.06, widthFraction: 0.36,
+            pngBytes, jpgBytes, text: typed, pageIndex: page - 1, allPages,
+            x, y: position.startsWith('top') ? 0.88 : 0.06, widthFraction: sigSize / 100,
           });
           setResults([{
             name: downloadName(items[0].file.name, 'signed', 'pdf'),
             blob: pdfBlob(out),
-            note: `Signature on page ${page}, ${formatBytes(out.byteLength)}`,
+            note: `${allPages ? 'Signature on every page' : `Signature on page ${page}`}, ${formatBytes(out.byteLength)}`,
           }]);
         })}>
         {busy ? 'Signing...' : 'Sign the PDF'}
@@ -282,6 +365,9 @@ export function SignPdf() {
 export function ImageToPdf() {
   const { items, results, setResults, onFiles, remove, move } = useFiles(true);
   const [pageSize, setPageSize] = useState<'a4' | 'letter' | 'fit'>('a4');
+  const [orientation, setOrientation] = useState<'auto' | 'portrait' | 'landscape'>('auto');
+  const [margin, setMargin] = useState(36);
+  const [fitMode, setFitMode] = useState<'fit' | 'fill'>('fit');
   const { busy, error, run } = useBusy();
   return (
     <div className="tool">
@@ -312,7 +398,7 @@ export function ImageToPdf() {
               image.bitmap.close();
             }
           }
-          const out = await engine.imagesToPdf(images, { pageSize });
+          const out = await engine.imagesToPdf(images, { pageSize, orientation, margin, fit: fitMode });
           setResults([{ name: 'freefixbox-images.pdf', blob: pdfBlob(out), note: `${items.length} page${items.length === 1 ? '' : 's'}, ${formatBytes(out.byteLength)}` }]);
         })}>
         {busy ? 'Creating PDF...' : 'Create PDF'}
@@ -376,7 +462,8 @@ export function ExactSizePdf({ preset }: { preset?: Preset }) {
  */
 export function PdfToJpg() {
   const { items, results, setResults, onFiles, remove } = useFiles(false);
-  const [format, setFormat] = useState<'jpg' | 'png'>('jpg');
+  const [format, setFormat] = useState<'jpg' | 'png' | 'webp'>('jpg');
+  const [grayscale, setGrayscale] = useState(false);
   const [scale, setScale] = useState('2');
   const [ranges, setRanges] = useState('');
   const [progress, setProgress] = useState('');
@@ -391,7 +478,7 @@ export function PdfToJpg() {
       <div className="field-row">
         <div className="field">
           <label htmlFor="pdf-jpg-format">Image format</label>
-          <select id="pdf-jpg-format" value={format} onChange={(e) => setFormat(e.target.value as 'jpg' | 'png')}>
+          <select id="pdf-jpg-format" value={format} onChange={(e) => setFormat(e.target.value as 'jpg' | 'png' | 'webp')}>
             <option value="jpg">JPG, smaller files</option>
             <option value="png">PNG, sharper text</option>
           </select>
@@ -453,6 +540,14 @@ export function PdfToJpg() {
               ctx.fillStyle = '#ffffff';
               ctx.fillRect(0, 0, canvas.width, canvas.height);
               await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+              if (grayscale) {
+                const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                for (let i = 0; i < data.data.length; i += 4) {
+                  const v = Math.round(0.299 * data.data[i] + 0.587 * data.data[i + 1] + 0.114 * data.data[i + 2]);
+                  data.data[i] = v; data.data[i + 1] = v; data.data[i + 2] = v;
+                }
+                ctx.putImageData(data, 0, 0);
+              }
               const blob = await canvasToBlob(canvas, format, 0.92);
               out.push({
                 name: downloadName(items[0].file.name, `page-${index + 1}`, format),

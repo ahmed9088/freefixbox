@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useState } from 'react';
-import { downloadName, fitDimensions, formatBytes, PHOTO_PRESETS, photoPreset } from '@/lib/fileLogic';
+import { downloadName, formatBytes, PHOTO_PRESETS, photoPreset, resizePlan, SOCIAL_SIZES } from '@/lib/fileLogic';
 import { canvasToBlob, compressToExactSize, drawToCanvas, encodeAt, loadImage, type ImageFormat } from '@/lib/imageEngine';
 import { ErrorBox } from './shared';
 import { FileDrop, FileList, ResultList, picked, useBusy, type PickedFile, type ResultItem } from './fileShared';
@@ -27,12 +27,35 @@ export function ImageCompressor() {
   const { items, results, setResults, onFiles, remove } = useImages(true);
   const [quality, setQuality] = useState(80);
   const [format, setFormat] = useState<ImageFormat>('jpg');
+  const [mode, setMode] = useState<'quality' | 'target' | 'maxwidth'>('quality');
+  const [targetKb, setTargetKb] = useState(200);
+  const [maxWidth, setMaxWidth] = useState(1600);
   const { busy, error, run } = useBusy();
   return (
     <div className="tool">
       <FileDrop label="Add images to compress" accept={IMAGE_ACCEPT} multiple hint="JPG, PNG or WebP. Add as many as you like." onFiles={onFiles} />
       <FileList items={items} onRemove={remove} />
+      <div className="chip-row" role="group" aria-label="Compression mode">
+        {([['quality', 'By quality'], ['target', 'Under a size'], ['maxwidth', 'Limit width']] as const).map(([id, label]) => (
+          <button key={id} type="button" className={`btn btn-ghost btn-small${mode === id ? ' chip-active' : ''}`}
+            aria-pressed={mode === id} onClick={() => setMode(id)}>{label}</button>
+        ))}
+      </div>
       <div className="field-row">
+        {mode === 'target' && (
+          <div className="field">
+            <label htmlFor="compress-target">Keep each image under (KB)</label>
+            <input id="compress-target" type="number" min={5} max={10240} value={targetKb} onChange={(e) => setTargetKb(Number(e.target.value))} />
+            <span className="muted">Quality drops first, size only if needed. PNG cannot hit a target, use JPG or WebP.</span>
+          </div>
+        )}
+        {mode === 'maxwidth' && (
+          <div className="field">
+            <label htmlFor="compress-maxwidth">Maximum width (px)</label>
+            <input id="compress-maxwidth" type="number" min={50} max={10000} value={maxWidth} onChange={(e) => setMaxWidth(Number(e.target.value))} />
+            <span className="muted">Wider images shrink to this width, smaller ones stay as they are.</span>
+          </div>
+        )}
         <div className="field">
           <label htmlFor="compress-quality">Quality: {quality}%</label>
           <input id="compress-quality" type="range" min={10} max={100} value={quality} aria-label="Compression quality"
@@ -55,7 +78,15 @@ export function ImageCompressor() {
           const out: ResultItem[] = [];
           for (const { file } of items) {
             const image = await loadImage(file);
-            const encoded = await encodeAt(image, format, quality / 100, 1);
+            let encoded;
+            if (mode === 'target') {
+              if (format === 'png') throw new Error('PNG is lossless and cannot fit a target size. Choose JPG or WebP.');
+              if (!(targetKb >= 5)) throw new Error('Choose a target of at least 5 KB.');
+              encoded = await compressToExactSize(image, targetKb * 1024, format);
+            } else {
+              const scale = mode === 'maxwidth' && image.width > maxWidth ? maxWidth / image.width : 1;
+              encoded = await encodeAt(image, format, quality / 100, scale);
+            }
             const saved = file.size ? Math.round((1 - encoded.size / file.size) * 100) : 0;
             const sizeNote = saved > 0 ? `${saved}% smaller` : saved < 0 ? `${Math.abs(saved)}% larger, try JPG or lower quality` : 'same size';
             const pngNote = format === 'png' ? '. PNG is lossless, so the quality slider does not change it' : '';
@@ -78,6 +109,7 @@ export function ImageCompressor() {
 export function ExactSizeImage({ preset }: { preset?: Preset }) {
   const { items, results, setResults, onFiles, remove } = useImages(true);
   const [targetKb, setTargetKb] = useState<number>(typeof preset?.targetKb === 'number' ? preset.targetKb : 100);
+  const [format, setFormat] = useState<'jpg' | 'webp'>('jpg');
   const { busy, error, run } = useBusy();
   return (
     <div className="tool">
@@ -98,6 +130,13 @@ export function ExactSizeImage({ preset }: { preset?: Preset }) {
           onChange={(e) => setTargetKb(Number(e.target.value))} />
         <span className="muted">The result will be at or under this size. Quality is lowered first, dimensions only if needed.</span>
       </div>
+      <div className="field">
+        <label htmlFor="exact-format">Save as</label>
+        <select id="exact-format" value={format} onChange={(e) => setFormat(e.target.value as 'jpg' | 'webp')}>
+          <option value="jpg">JPG, accepted by every portal</option>
+          <option value="webp">WebP, smaller at the same quality</option>
+        </select>
+      </div>
       <ErrorBox message={error} />
       <button type="button" className="btn" disabled={busy} aria-label="Compress to exact size"
         onClick={() => run(async () => {
@@ -106,9 +145,9 @@ export function ExactSizeImage({ preset }: { preset?: Preset }) {
           const out: ResultItem[] = [];
           for (const { file } of items) {
             const image = await loadImage(file);
-            const fitted = await compressToExactSize(image, targetKb * 1024, 'jpg');
+            const fitted = await compressToExactSize(image, targetKb * 1024, format);
             out.push({
-              name: downloadName(file.name, `${targetKb}kb`, 'jpg'),
+              name: downloadName(file.name, `${targetKb}kb`, format),
               blob: fitted.blob,
               note: fitted.reached
                 ? `${formatBytes(file.size)} to ${formatBytes(fitted.size)}, under ${targetKb} KB at ${fitted.width} x ${fitted.height} px`
@@ -127,46 +166,94 @@ export function ExactSizeImage({ preset }: { preset?: Preset }) {
 
 export function ImageResizer({ preset }: { preset?: Preset }) {
   const { items, results, setResults, onFiles, remove } = useImages(true);
+  const [mode, setMode] = useState<'pixels' | 'percent' | 'longest-side' | 'preset'>('pixels');
   const [width, setWidth] = useState(typeof preset?.width === 'number' ? preset.width : 1200);
   const [height, setHeight] = useState(typeof preset?.height === 'number' ? preset.height : 0);
-  const [keepRatio, setKeepRatio] = useState(typeof preset?.height !== 'number');
+  const [percent, setPercent] = useState(50);
+  const [presetId, setPresetId] = useState(SOCIAL_SIZES[0].id);
+  const [fit, setFit] = useState<'keep-shape' | 'fill-crop' | 'stretch'>('fill-crop');
+  const [format, setFormat] = useState<ImageFormat>('jpg');
   const { busy, error, run } = useBusy();
+  const chosen = SOCIAL_SIZES.find((x) => x.id === presetId) || SOCIAL_SIZES[0];
   return (
     <div className="tool">
-      <FileDrop label="Add images to resize" accept={IMAGE_ACCEPT} multiple hint="Resize one image or a whole batch to the same size." onFiles={onFiles} />
+      <FileDrop label="Add images to resize" accept={IMAGE_ACCEPT} multiple hint="Resize one image or a whole batch the same way." onFiles={onFiles} />
       <FileList items={items} onRemove={remove} />
+      <div className="chip-row" role="group" aria-label="Resize mode">
+        {([['pixels', 'Pixels'], ['percent', 'Percent'], ['longest-side', 'Longest side'], ['preset', 'Social size']] as const).map(([id, label]) => (
+          <button key={id} type="button" className={`btn btn-ghost btn-small${mode === id ? ' chip-active' : ''}`}
+            aria-pressed={mode === id} onClick={() => setMode(id)}>{label}</button>
+        ))}
+      </div>
       <div className="field-row">
+        {mode === 'pixels' && (<>
+          <div className="field">
+            <label htmlFor="resize-width">Width (px)</label>
+            <input id="resize-width" type="number" min={1} max={10000} value={width} onChange={(e) => setWidth(Number(e.target.value))} />
+          </div>
+          <div className="field">
+            <label htmlFor="resize-height">Height (px, 0 for automatic)</label>
+            <input id="resize-height" type="number" min={0} max={10000} value={height} onChange={(e) => setHeight(Number(e.target.value))} />
+          </div>
+        </>)}
+        {mode === 'percent' && (
+          <div className="field">
+            <label htmlFor="resize-percent">Scale: {percent}%</label>
+            <input id="resize-percent" type="range" min={5} max={200} value={percent} onChange={(e) => setPercent(Number(e.target.value))} />
+            <span className="muted">50% makes each side half. Over 100% enlarges and can look soft.</span>
+          </div>
+        )}
+        {mode === 'longest-side' && (
+          <div className="field">
+            <label htmlFor="resize-longest">Longest side (px)</label>
+            <input id="resize-longest" type="number" min={1} max={10000} value={width} onChange={(e) => setWidth(Number(e.target.value))} />
+            <span className="muted">Good for batches with mixed portrait and landscape photos.</span>
+          </div>
+        )}
+        {mode === 'preset' && (
+          <div className="field">
+            <label htmlFor="resize-preset">Ready size</label>
+            <select id="resize-preset" value={presetId} onChange={(e) => setPresetId(e.target.value)}>
+              {SOCIAL_SIZES.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+            </select>
+          </div>
+        )}
+        {(mode === 'preset' || (mode === 'pixels' && height > 0)) && (
+          <div className="field">
+            <label htmlFor="resize-fit">When the shape differs</label>
+            <select id="resize-fit" value={fit} onChange={(e) => setFit(e.target.value as typeof fit)}>
+              <option value="fill-crop">Fill the size, crop the edges</option>
+              <option value="keep-shape">Keep the whole image, fit inside</option>
+              <option value="stretch">Stretch to the size</option>
+            </select>
+          </div>
+        )}
         <div className="field">
-          <label htmlFor="resize-width">Width (px)</label>
-          <input id="resize-width" type="number" min={1} max={10000} value={width} onChange={(e) => setWidth(Number(e.target.value))} />
+          <label htmlFor="resize-format">Save as</label>
+          <select id="resize-format" value={format} onChange={(e) => setFormat(e.target.value as ImageFormat)}>
+            <option value="jpg">JPG</option>
+            <option value="png">PNG, keeps transparency</option>
+            <option value="webp">WebP</option>
+          </select>
         </div>
-        <div className="field">
-          <label htmlFor="resize-height">Height (px, 0 for automatic)</label>
-          <input id="resize-height" type="number" min={0} max={10000} value={height} disabled={keepRatio}
-            onChange={(e) => setHeight(Number(e.target.value))} />
-        </div>
-        <label className="check">
-          <input type="checkbox" checked={keepRatio} onChange={(e) => setKeepRatio(e.target.checked)} />
-          Keep the original shape
-        </label>
       </div>
       <ErrorBox message={error} />
       <button type="button" className="btn" disabled={busy} aria-label="Resize images"
         onClick={() => run(async () => {
           requireImages(items);
-          if (!(width >= 1)) throw new Error('Enter a width of at least 1 pixel.');
           const out: ResultItem[] = [];
           for (const { file } of items) {
             const image = await loadImage(file);
-            const target = keepRatio || !height
-              ? fitDimensions(image.width, image.height, width, Number.MAX_SAFE_INTEGER, true)
-              : { width, height };
-            const canvas = drawToCanvas(image.bitmap, target.width, target.height, { whiteBackground: true });
-            const blob = await canvasToBlob(canvas, 'jpg', 0.9);
+            const plan = mode === 'preset'
+              ? resizePlan(image.width, image.height, { mode: 'pixels', width: chosen.width, height: chosen.height, fit })
+              : resizePlan(image.width, image.height, { mode, width, height, percent, fit });
+            const canvas = drawToCanvas(image.bitmap, plan.width, plan.height,
+              { whiteBackground: format === 'jpg', crop: plan.crop || undefined });
+            const blob = await canvasToBlob(canvas, format, 0.9);
             out.push({
-              name: downloadName(file.name, `${target.width}x${target.height}`, 'jpg'),
+              name: downloadName(file.name, `${plan.width}x${plan.height}`, format),
               blob,
-              note: `${image.width} x ${image.height} to ${target.width} x ${target.height} px, ${formatBytes(blob.size)}`,
+              note: `${image.width} x ${image.height} to ${plan.width} x ${plan.height} px, ${formatBytes(blob.size)}`,
             });
             image.bitmap.close();
           }
@@ -183,6 +270,9 @@ export function ImageConverter({ preset }: { preset?: Preset }) {
   const { items, results, setResults, onFiles, remove } = useImages(true);
   const initial = (typeof preset?.to === 'string' ? preset.to : 'jpg') as ImageFormat;
   const [format, setFormat] = useState<ImageFormat>(['jpg', 'png', 'webp'].includes(initial) ? initial : 'jpg');
+  const [quality, setQuality] = useState(92);
+  const [maxWidth, setMaxWidth] = useState(0);
+  const [background, setBackground] = useState('#ffffff');
   const { busy, error, run } = useBusy();
   return (
     <div className="tool">
@@ -195,7 +285,29 @@ export function ImageConverter({ preset }: { preset?: Preset }) {
           <option value="png">PNG</option>
           <option value="webp">WebP</option>
         </select>
-        {format === 'jpg' && <span className="muted">Transparent areas become white in JPG, since JPG has no transparency.</span>}
+        {format === 'jpg' && <span className="muted">JPG has no transparency, so clear areas get the background colour below.</span>}
+      </div>
+      <div className="field-row">
+        <div className="field">
+          <label htmlFor="convert-quality">Quality: {quality}%</label>
+          <input id="convert-quality" type="range" min={30} max={100} value={quality} disabled={format === 'png'}
+            onChange={(e) => setQuality(Number(e.target.value))} />
+          <span className="muted">{format === 'png' ? 'PNG is lossless, quality does not apply.' : 'Lower quality means a smaller file.'}</span>
+        </div>
+        <div className="field">
+          <label htmlFor="convert-maxwidth">Also limit width (px, 0 keeps size)</label>
+          <input id="convert-maxwidth" type="number" min={0} max={10000} value={maxWidth} onChange={(e) => setMaxWidth(Number(e.target.value))} />
+        </div>
+        {format === 'jpg' && (
+          <div className="field">
+            <label htmlFor="convert-bg">Background for clear areas</label>
+            <select id="convert-bg" value={background} onChange={(e) => setBackground(e.target.value)}>
+              <option value="#ffffff">White</option>
+              <option value="#000000">Black</option>
+              <option value="#0b2a4a">Navy</option>
+            </select>
+          </div>
+        )}
       </div>
       <ErrorBox message={error} />
       <button type="button" className="btn" disabled={busy} aria-label="Convert images"
@@ -204,12 +316,14 @@ export function ImageConverter({ preset }: { preset?: Preset }) {
           const out: ResultItem[] = [];
           for (const { file } of items) {
             const image = await loadImage(file);
-            const canvas = drawToCanvas(image.bitmap, image.width, image.height, { whiteBackground: format === 'jpg' });
-            const blob = await canvasToBlob(canvas, format, 0.92);
+            const scale = maxWidth > 0 && image.width > maxWidth ? maxWidth / image.width : 1;
+            const canvas = drawToCanvas(image.bitmap, Math.round(image.width * scale), Math.round(image.height * scale),
+              { background: format === 'jpg' ? background : undefined });
+            const blob = await canvasToBlob(canvas, format, quality / 100);
             out.push({
               name: downloadName(file.name, 'converted', format),
               blob,
-              note: `${image.width} x ${image.height} px, ${formatBytes(blob.size)}`,
+              note: `${canvas.width} x ${canvas.height} px, ${formatBytes(blob.size)}`,
             });
             image.bitmap.close();
           }
@@ -228,6 +342,7 @@ export function PhotoSizeForForms({ preset }: { preset?: Preset }) {
     ? preset.presetId : PHOTO_PRESETS[1].id;
   const [presetId, setPresetId] = useState(initialPreset);
   const [targetKb, setTargetKb] = useState(typeof preset?.targetKb === 'number' ? preset.targetKb : 50);
+  const [cropFrom, setCropFrom] = useState<'top' | 'centre' | 'bottom'>('top');
   const { busy, error, run } = useBusy();
   const chosen = photoPreset(presetId);
   return (
@@ -260,7 +375,7 @@ export function PhotoSizeForForms({ preset }: { preset?: Preset }) {
           let sw = image.width; let sh = image.height;
           if (sourceRatio > targetRatio) sw = Math.round(image.height * targetRatio);
           else sh = Math.round(image.width / targetRatio);
-          const crop = { sx: Math.round((image.width - sw) / 2), sy: Math.round((image.height - sh) / 2), sw, sh };
+          const crop = { sx: Math.round((image.width - sw) / 2), sy: cropFrom === 'top' ? 0 : cropFrom === 'bottom' ? image.height - sh : Math.round((image.height - sh) / 2), sw, sh };
           const canvas = drawToCanvas(image.bitmap, chosen.width, chosen.height, { whiteBackground: true, crop });
           let blob = await canvasToBlob(canvas, 'jpg', 0.9);
           if (blob.size > targetKb * 1024) {
