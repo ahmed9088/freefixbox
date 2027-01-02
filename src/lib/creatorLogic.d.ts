@@ -1,0 +1,26 @@
+export function parseHex(hex?: string): string;
+export function hexToRgb(hex?: string): { r: number; g: number; b: number };
+export function hexToHsl(hex?: string): { h: number; s: number; l: number };
+export function hslToHex(h: number, s: number, l: number): string;
+export function describeColour(hex?: string): { hex: string; rgb: string; hsl: string; h: number; s: number; l: number };
+export const GRADIENT_DIRECTIONS: { id: string; label: string; angle: number }[];
+export type GradientStop = { hex: string; stop?: number | string | null };
+export function gradientValue(options?: { colors?: GradientStop[]; type?: string; angle?: number | string }): string;
+export function gradientExport(options?: { colors?: GradientStop[]; type?: string; angle?: number | string }, format?: string): string;
+export function randomGradient(seed?: number): { colors: { hex: string; stop: number }[]; angle: number; seed: number };
+export const HARMONY_TYPES: { id: string; label: string; offsets: number[] }[];
+export function harmonyPalette(seed?: string, harmony?: string, count?: number | string): { hex: string; rgb: string; hsl: string; h: number; s: number; l: number; role: string }[];
+export function paletteExport(colors: (string | { hex: string })[], format?: string): string;
+export function generateHashtags(text?: string, options?: { count?: number | string; style?: string; separator?: string; generic?: boolean }): { tags: string[]; text: string };
+export function captionOptions(options?: { topic?: string; tone?: string; platform?: string; length?: string; emoji?: boolean; hashtagCount?: number; cta?: string }): { text: string; characters: number; limit: number; overLimit: boolean }[];
+export function youtubeTitleOptions(topic?: string, options?: { style?: string; count?: number | string; year?: number }): string[];
+export const UTM_PRESETS: { id: string; label: string; source: string; medium: string; content: string }[];
+export function buildUtm(options?: { url?: string; source?: string; medium?: string; campaign?: string; term?: string; content?: string; lowercase?: boolean }): { url: string; params: Record<string, string> };
+export const SOCIAL_SIZE_CATALOG: { platform: string; name: string; label: string; width: number; height: number }[];
+export function checkSocialSizeV2(width: number | string, height: number | string, options?: { platform?: string; limit?: number | string }): {
+  width: number; height: number; aspectRatio: number; ratioText: string; megapixels: number;
+  matches: { platform: string; name: string; label: string; width: number; height: number; exact: boolean; bigEnough: boolean; cropPercent: number }[];
+};
+export const EMOJI_CATEGORIES: { name: string; emojis: [string, string][] }[];
+export function searchEmojisV2(query?: string, category?: string): { name: string; emojis: [string, string][] }[];
+export function usernameStyles(name?: string, options?: { style?: string; separator?: string; numbers?: boolean; count?: number | string }): string[];
