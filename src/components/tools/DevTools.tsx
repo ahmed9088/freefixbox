@@ -93,11 +93,11 @@ export function Base64Tool() {
     return () => { cancelled = true; };
   }, [source, direction, file, urlSafe, padding, asDataUrl]);
 
-  const [textOut, textError] = attempt(() => (source === 'text' && text
+  const [textOut, textError] = attempt(() => (text && (source === 'text' || direction === 'decode')
     ? base64Text(text, { direction, urlSafe, padding, wrap: Number(wrap) }) : ''));
   const [decodedBytes] = attempt(() => (direction === 'decode' && text.trim() ? base64ToBytes(text) : null));
-  const output = source === 'file' ? fileOut : (textOut ?? '');
-  const error = source === 'file' ? fileError : textError;
+  const output = source === 'file' && direction === 'encode' ? fileOut : (textOut ?? '');
+  const error = source === 'file' && direction === 'encode' ? fileError : textError;
   return (
     <div className="tool">
       <div className="field-row">
@@ -230,6 +230,7 @@ export function PasswordGenerator() {
   const [mode, setMode] = useState('password');
   const [count, setCount] = useState('1');
   const [length, setLength] = useState('16');
+  const [pinLength, setPinLength] = useState('6');
   const [options, setOptions] = useState({ lower: true, upper: true, digits: true, symbols: true, excludeAmbiguous: false });
   const [words, setWords] = useState('5');
   const [separator, setSeparator] = useState('-');
@@ -239,7 +240,7 @@ export function PasswordGenerator() {
   const [error, setError] = useState('');
   const generate = () => {
     const [value, err] = attempt(() => generateSecrets({
-      mode, count: Number(count), length: Number(length), ...options,
+      mode, count: Number(count), length: Number(mode === 'pin' ? pinLength : length), ...options,
       words: Number(words), separator, capitalize, addNumber,
     }));
     setResult(value); setError(err);
@@ -291,7 +292,7 @@ export function PasswordGenerator() {
       {mode === 'pin' && (
         <div className="field">
           <label htmlFor="pw-pin-length">PIN length (4 to 12 digits)</label>
-          <input id="pw-pin-length" type="number" min={4} max={12} value={length} onChange={(e) => setLength(e.target.value)} />
+          <input id="pw-pin-length" type="number" min={4} max={12} value={pinLength} onChange={(e) => setPinLength(e.target.value)} />
           <p className="muted">A PIN alone is weak. Only use one where the service also limits guesses or adds a second factor.</p>
         </div>
       )}
@@ -303,7 +304,7 @@ export function PasswordGenerator() {
         <button type="button" className="btn" onClick={generate}>Generate new</button>
       </div>
       <Actions copyText={result?.secrets.join('\n') ?? ''} onReset={() => {
-        setMode('password'); setCount('1'); setLength('16'); setWords('5'); setSeparator('-');
+        setMode('password'); setCount('1'); setLength('16'); setPinLength('6'); setWords('5'); setSeparator('-');
         setCapitalize(true); setAddNumber(true);
         setOptions({ lower: true, upper: true, digits: true, symbols: true, excludeAmbiguous: false });
         setResult(null); setError('');
@@ -472,7 +473,7 @@ export function CronExplainer() {
 
 /* ---------------- Meta tags ---------------- */
 export function MetaTagGenerator() {
-  const [fields, setFields] = useState({ title: '', description: '', url: '', image: '', siteName: '', author: '', twitterHandle: '', themeColor: '#0b2a4a', locale: 'en_US' });
+  const [fields, setFields] = useState({ title: '', description: '', url: '', image: '', siteName: '', author: '', twitterHandle: '', themeColor: '', locale: 'en_US' });
   const [preset, setPreset] = useState('website');
   const [set, setSet] = useState('all');
   const [indexable, setIndexable] = useState(true);
@@ -517,8 +518,8 @@ export function MetaTagGenerator() {
           <input id="meta-twitter" type="text" value={fields.twitterHandle} onChange={setField('twitterHandle')} placeholder="@yourhandle" /></div>
         <div className="field"><label htmlFor="meta-locale">Locale</label>
           <input id="meta-locale" type="text" value={fields.locale} onChange={setField('locale')} placeholder="en_US" /></div>
-        <div className="field"><label htmlFor="meta-theme">Theme colour</label>
-          <input id="meta-theme" type="color" value={fields.themeColor} onChange={setField('themeColor')} /></div>
+        <div className="field"><label htmlFor="meta-theme">Theme colour (optional)</label>
+          <input id="meta-theme" type="color" value={fields.themeColor || '#0b2a4a'} onChange={setField('themeColor')} /></div>
       </div>
       <Check label="Allow search engines to index this page" checked={indexable} onChange={setIndexable} />
       <ErrorBox message={error} />
@@ -527,7 +528,7 @@ export function MetaTagGenerator() {
       )}
       <OutputArea id="meta-output" label="Meta tags to paste in your head" value={r?.tags ?? ''} rows={14} />
       <Actions copyText={r?.tags ?? ''} onReset={() => {
-        setFields({ title: '', description: '', url: '', image: '', siteName: '', author: '', twitterHandle: '', themeColor: '#0b2a4a', locale: 'en_US' });
+        setFields({ title: '', description: '', url: '', image: '', siteName: '', author: '', twitterHandle: '', themeColor: '', locale: 'en_US' });
         setPreset('website'); setSet('all'); setIndexable(true);
       }} />
     </div>

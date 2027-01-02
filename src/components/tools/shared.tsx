@@ -1,20 +1,62 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Clipboard API is unavailable on non-secure origins and can be
+    // denied by permission. Fall back to a temporary selectable field
+    // so Copy still works there instead of silently doing nothing.
+    try {
+      const field = document.createElement('textarea');
+      field.value = text;
+      field.setAttribute('readonly', '');
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.appendChild(field);
+      field.select();
+      const ok = document.execCommand('copy');
+      field.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
 
 export function CopyButton({ text, label = 'Copy result' }: { text: string; label?: string }) {
-  const [copied, setCopied] = useState(false);
+  const [state, setState] = useState<'idle' | 'copied' | 'failed'>('idle');
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); }, []);
+  // A fresh result should not keep showing the previous Copied state.
+  useEffect(() => { setState('idle'); }, [text]);
+
+  const visible = state === 'copied' ? 'Copied'
+    : state === 'failed' ? 'Copy failed, select the text manually'
+      : label === 'Copy result' ? 'Copy' : label;
+
   return (
     <button
       type="button"
       className="btn btn-ghost"
-      aria-label={label}
+      // No aria-label: it would override the visible Copied / Copy
+      // failed feedback, so screen readers would never hear it.
+      aria-live="polite"
       disabled={!text}
-      onClick={async () => {
-        try { await navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1600); }
-        catch { setCopied(false); }
+      onClick={async (e) => {
+        const button = e.currentTarget;
+        const ok = await copyText(text);
+        setState(ok ? 'copied' : 'failed');
+        // The fallback field takes focus; put it back on the button.
+        button.focus();
+        if (timer.current) clearTimeout(timer.current);
+        timer.current = setTimeout(() => setState('idle'), ok ? 1600 : 3200);
       }}
     >
-      {copied ? 'Copied' : label === 'Copy result' ? 'Copy' : label}
+      {visible}
     </button>
   );
 }

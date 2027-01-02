@@ -451,7 +451,8 @@ export function SitemapGenerator() {
   };
   return (
     <div className="tool">
-      <In id="sitemap-base" label="Website address" value={baseUrl} onChange={setBaseUrl} placeholder="https://yourwebsite.com" />
+      <In id="sitemap-base" label="Website address" value={baseUrl} onChange={setBaseUrl} placeholder="https://yourwebsite.com"
+        hint="If your site lives in a subfolder, include it, like https://yourwebsite.com/blog. Relative paths then sit under that folder." />
       <TextIn id="sitemap-paths" label="Page paths, one per line" value={paths} onChange={setPaths} code
         placeholder={'/tools/\n/about/'} rows={6}
         hint="Paths or full URLs on the same website. Duplicates are removed." />
@@ -948,13 +949,13 @@ export function TextToSpeech() {
   return (
     <div className="tool">
       <TextIn id="tts-input" label="Text to read aloud" value={text} onChange={setText}
-        placeholder="Type or paste anything and hear it read by your device voice." rows={7} />
+        placeholder="Type or paste anything and hear it read aloud." rows={7} />
       <div className="field-row">
         <div className="field">
           <label htmlFor="tts-voice">Voice</label>
           <select id="tts-voice" value={voiceName} onChange={(e) => setVoiceName(e.target.value)}>
             <option value="">Device default voice</option>
-            {voices.map((v) => <option key={v.name} value={v.name}>{v.name} ({v.lang})</option>)}
+            {voices.map((v) => <option key={v.name} value={v.name}>{v.name} ({v.lang}){v.localService ? '' : ' (online voice)'}</option>)}
           </select>
         </div>
         <div className="field">
@@ -965,7 +966,7 @@ export function TextToSpeech() {
           </select>
         </div>
       </div>
-      <p className="muted">Uses your device voices, so nothing is uploaded. Available voices depend on your device.</p>
+      <p className="muted">Voices come from your browser. A device voice reads on your device; a voice marked online is provided by your browser maker, so text read with it may be sent to that provider.</p>
       <ErrorBox message={error} />
       <div className="tool-actions">
         <button type="button" className="btn" aria-label="Read the text aloud" disabled={!text.trim()} onClick={speak}>
@@ -1056,7 +1057,7 @@ export function VoiceNotes() {
           <option value="ar-SA">Arabic</option>
         </select>
       </div>
-      <p className="muted">Your browser turns speech into text. In Chrome this uses Google speech services, so audio may leave your device for recognition. The finished text stays here.</p>
+      <p className="muted">Your browser turns speech into text. In Chrome this uses Google speech services, and other browsers may use their own provider, so audio may leave your device for recognition. The finished text stays here.</p>
       <ErrorBox message={error} />
       <div className="tool-actions">
         <button type="button" className="btn" aria-label="Start voice typing" disabled={listening} onClick={start}>

@@ -5,6 +5,7 @@
 import dynamic from 'next/dynamic';
 import type { ComponentType } from 'react';
 import type { Preset } from './ImageTools';
+import ToolErrorBoundary from './ToolErrorBoundary';
 
 export function ToolSkeleton() {
   return (
@@ -152,11 +153,39 @@ export const LIVE_TOOL_COMPONENTS: Record<string, ComponentType<{ preset?: Prese
 
 export default function ToolWorkbench({ slug, preset }: { slug: string; preset?: Preset }) {
   const Tool = LIVE_TOOL_COMPONENTS[slug];
-  if (!Tool) return null;
+  if (!Tool) {
+    // The registry validator keeps live slugs and this map in step, so
+    // this should never render. If it ever does, say so plainly instead
+    // of leaving an empty space where the tool should be.
+    return (
+      <section className="panel tool-panel" aria-label="Tool">
+        <div className="tool-fallback" role="alert">
+          <h2 className="tool-fallback-heading">This tool is not available</h2>
+          <p className="muted">
+            The tool could not be found in this version of the site.
+            Reload the page, or pick another tool from the list.
+          </p>
+          <div className="tool-actions">
+            <a className="btn" href="/tools/">Browse all tools</a>
+          </div>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="panel tool-panel" aria-label="Tool">
-      <Tool preset={preset} />
-      <p className="muted tool-privacy">Free, with no sign-up and no limits. Everything stays in your browser and is never uploaded.</p>
+      {/* Keyed by slug so moving to another tool never carries a
+          previous tool's failure state across. */}
+      <ToolErrorBoundary key={slug}>
+        <Tool preset={preset} />
+      </ToolErrorBoundary>
+      <p className="muted tool-privacy">
+        {slug === 'voice-notes'
+          ? 'Free, with no sign-up and no limits. Your finished notes stay in your browser; dictated audio may go to your browser maker for recognition, as stated above.'
+          : slug === 'text-to-speech'
+            ? 'Free, with no sign-up and no limits. Device voices read on your device; a voice marked online may send the text to your browser maker, as stated above.'
+            : 'Free, with no sign-up and no limits. Everything stays in your browser and is never uploaded.'}
+      </p>
     </section>
   );
 }

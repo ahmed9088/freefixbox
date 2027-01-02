@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { formatBytes } from '@/lib/fileLogic';
+import { baseName, formatBytes, uniqueDownloadName as uniqueName } from '@/lib/fileLogic';
 import { canvasToBlob, loadImage } from '@/lib/imageEngine';
 import { bytesToBase64, dataUrlInfo, pdfImageRefs, pdfImageToRgba, scanEnhancePixels } from '@/lib/wave5Logic';
 import { Actions, CopyButton, ErrorBox, OutputArea } from './shared';
@@ -24,23 +24,6 @@ function usePicked(multiple: boolean) {
     return next;
   });
   return { items, results, setResults, onFiles, remove, move };
-}
-
-function baseName(name: string) {
-  return name.replace(/\.[^.]+$/, '') || 'freefixbox';
-}
-
-/** ResultList keys rows by name, so batch outputs must never collide. */
-function uniqueName(name: string, used: Set<string>): string {
-  if (!used.has(name)) { used.add(name); return name; }
-  const dot = name.lastIndexOf('.');
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : '';
-  let n = 2;
-  while (used.has(`${stem}-${n}${ext}`)) n += 1;
-  const out = `${stem}-${n}${ext}`;
-  used.add(out);
-  return out;
 }
 
 /* ---------------- Signature size for online forms ---------------- */

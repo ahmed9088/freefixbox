@@ -7,20 +7,7 @@
 import { useId, useState } from 'react';
 import { FileDrop, FileList, FirstUseNote, ResultList, downloadBlob, picked, useBusy, type PickedFile, type ResultItem } from './fileShared';
 import { Actions, ErrorBox, OutputArea } from './shared';
-import { baseName, downloadName, formatBytes } from '@/lib/fileLogic';
-
-/** ResultList keys rows by name, so batch outputs must never collide. */
-function uniqueName(name: string, used: Set<string>): string {
-  if (!used.has(name)) { used.add(name); return name; }
-  const dot = name.lastIndexOf('.');
-  const stem = dot > 0 ? name.slice(0, dot) : name;
-  const ext = dot > 0 ? name.slice(dot) : '';
-  let n = 2;
-  while (used.has(`${stem}-${n}${ext}`)) n += 1;
-  const out = `${stem}-${n}${ext}`;
-  used.add(out);
-  return out;
-}
+import { baseName, downloadName, formatBytes, uniqueDownloadName as uniqueName } from '@/lib/fileLogic';
 
 function Progress({ label, value }: { label: string; value: number | null }) {
   const id = useId();

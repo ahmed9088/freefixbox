@@ -1,6 +1,6 @@
 'use client';
 import { useMemo, useState } from 'react';
-import { barcodeEncode, invoiceTotals, zakatCalc } from '@/lib/newToolsLogic';
+import { INVOICE_PDF_GEOMETRY, barcodeEncode, invoicePdfPlan, invoiceTotals, zakatCalc } from '@/lib/newToolsLogic';
 import { Actions, ErrorBox, OutputArea, attempt } from './shared';
 
 const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -159,36 +159,82 @@ export function InvoiceGenerator() {
     try {
       const { PDFDocument, StandardFonts, rgb } = await import('pdf-lib');
       const doc = await PDFDocument.create();
-      const page = doc.addPage([595, 842]);
       const font = await doc.embedFont(StandardFonts.Helvetica);
       const bold = await doc.embedFont(StandardFonts.HelveticaBold);
       const navy = rgb(0.05, 0.13, 0.28);
-      let y = 790;
-      const text = (s: string, x: number, size = 11, f = font) => page.drawText(s, { x, y, size, font: f, color: navy });
-      text(business || 'Your business', 50, 18, bold); y -= 26;
-      text(`Invoice ${number}`, 50, 12, bold);
-      text(new Date().toLocaleDateString('en-GB'), 470, 11); y -= 30;
-      text(`Billed to: ${client || 'Client'}`, 50); y -= 36;
-      text('Description', 50, 11, bold); text('Qty', 360, 11, bold); text('Rate', 420, 11, bold); text('Amount', 490, 11, bold); y -= 8;
-      page.drawLine({ start: { x: 50, y }, end: { x: 545, y }, thickness: 1, color: navy }); y -= 20;
-      for (const r of totals.rows) {
-        text(r.description.slice(0, 52), 50); text(String(r.qty), 360);
-        text(money(r.rate), 420); text(money(r.amount), 490); y -= 20;
+      const g = INVOICE_PDF_GEOMETRY;
+      const right = g.width - g.margin;
+      const totalLines: [string, number, boolean][] = [['Subtotal', totals.subtotal, false]];
+      if (totals.discount) totalLines.push([`Discount ${totals.discountPercent}%`, -totals.discount, false]);
+      if (totals.tax) totalLines.push([`Tax ${totals.taxPercent}%`, totals.tax, false]);
+      totalLines.push(['Total', totals.total, true]);
+      if (totals.paid) {
+        totalLines.push(['Paid', totals.paid, false]);
+        totalLines.push(totals.overpaid
+          ? ['Overpaid (refund due)', totals.overpaid, true]
+          : ['Balance due', totals.balance, true]);
       }
-      y -= 10;
-      const line = (label: string, value: number, f = font) => { text(label, 380, 11, f); text(`${currency} ${money(value)}`, 460, 11, f); y -= 20; };
-      line('Subtotal', totals.subtotal);
-      if (totals.discount) line(`Discount ${totals.discountPercent}%`, -totals.discount);
-      if (totals.tax) line(`Tax ${totals.taxPercent}%`, totals.tax);
-      line('Total', totals.total, bold);
-      if (totals.paid) { line('Paid', totals.paid); if (totals.overpaid) line('Overpaid (refund due)', totals.overpaid, bold); else line('Balance due', totals.balance, bold); }
-      y -= 24;
-      text('Thank you for your business.', 50, 10);
+      // Long invoices flow onto further pages instead of running off the
+      // bottom of page one and silently losing items.
+      const plan = invoicePdfPlan(totals.rows.length, totalLines.length);
+      let rowIndex = 0;
+      plan.pages.forEach((rowsOnPage, pageIndex) => {
+        const page = doc.addPage([g.width, g.height]);
+        let y = g.topY;
+        const text = (s: string, x: number, size = 11, f = font) =>
+          page.drawText(s, { x, y, size, font: f, color: navy });
+        const textRight = (s: string, size = 11, f = font) =>
+          text(s, right - f.widthOfTextAtSize(s, size), size, f);
+        // Trim by printed width, not character count, so a long business
+        // or item name cannot run into the next column or off the page.
+        const fit = (s: string, maxWidth: number, size = 11, f = font) => {
+          if (f.widthOfTextAtSize(s, size) <= maxWidth) return s;
+          let trimmed = s;
+          while (trimmed && f.widthOfTextAtSize(`${trimmed}...`, size) > maxWidth) {
+            trimmed = trimmed.slice(0, -1);
+          }
+          return `${trimmed.trimEnd()}...`;
+        };
+        if (pageIndex === 0) {
+          text(fit(business || 'Your business', right - g.margin, 18, bold), g.margin, 18, bold); y -= 26;
+          text(fit(`Invoice ${number}`, 320, 12, bold), g.margin, 12, bold);
+          textRight(new Date().toLocaleDateString('en-GB')); y -= 30;
+          text(fit(`Billed to: ${client || 'Client'}`, right - g.margin), g.margin); y -= 36;
+        } else {
+          text(fit(`Invoice ${number} (continued)`, right - g.margin, 12, bold), g.margin, 12, bold); y -= 32;
+        }
+        text('Description', g.margin, 11, bold); text('Qty', 360, 11, bold);
+        text('Rate', 420, 11, bold); textRight('Amount', 11, bold); y -= 8;
+        page.drawLine({ start: { x: g.margin, y }, end: { x: right, y }, thickness: 1, color: navy }); y -= 20;
+        for (let i = 0; i < rowsOnPage; i += 1) {
+          const r = totals.rows[rowIndex]; rowIndex += 1;
+          text(fit(r.description, 295), g.margin); text(String(r.qty), 360);
+          text(money(r.rate), 420); textRight(money(r.amount)); y -= g.rowHeight;
+        }
+        if (pageIndex === plan.totalsPage) {
+          y -= 10;
+          for (const [label, value, isBold] of totalLines) {
+            const f = isBold ? bold : font;
+            text(label, 380, 11, f); textRight(`${currency} ${money(value)}`, 11, f); y -= g.rowHeight;
+          }
+          y -= 24;
+          text('Thank you for your business.', g.margin, 10);
+        }
+      });
       const bytes = await doc.save();
       const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: 'application/pdf' }));
-      const a = document.createElement('a'); a.href = url; a.download = `${number || 'invoice'}.pdf`; a.click();
+      const a = document.createElement('a'); a.href = url;
+      a.download = `${(number || 'invoice').replace(/[\\/:*?"<>|]/g, '-')}.pdf`; a.click();
       URL.revokeObjectURL(url);
-    } catch { setPdfError('The PDF could not be created. Check the details and try again.'); }
+    } catch (e) {
+      // The built-in PDF font cannot print some characters (for example
+      // Urdu letters or the rupee sign). Say so plainly instead of a
+      // generic failure the visitor cannot act on.
+      const unprintable = e instanceof Error ? e.message.match(/WinAnsi cannot encode "(.+?)"/) : null;
+      setPdfError(unprintable
+        ? `The PDF font cannot print the character "${unprintable[1]}". Replace it with English letters or numbers and try again.`
+        : 'The PDF could not be created. Check the details and try again.');
+    }
     setBusy(false);
   };
 

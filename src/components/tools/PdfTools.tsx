@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { downloadName, formatBytes, parsePageRanges, splitPageGroups } from '@/lib/fileLogic';
+import { downloadName, formatBytes, jpegExifOrientation, parsePageRanges, splitPageGroups } from '@/lib/fileLogic';
 import { loadImage, canvasToBlob, drawToCanvas } from '@/lib/imageEngine';
 import { ErrorBox } from './shared';
 import { FileDrop, FileList, PdfEngineFirstUseNote, ResultList, picked, useBusy, type PickedFile, type ResultItem } from './fileShared';
@@ -9,7 +9,32 @@ import type { Preset } from './ImageTools';
 const PDF_ACCEPT = 'application/pdf,.pdf';
 const pdf = () => import('@/lib/pdfLogic');
 const bytesOf = async (file: File) => new Uint8Array(await file.arrayBuffer());
-const pdfBlob = (bytes: Uint8Array) => new Blob([bytes.buffer as ArrayBuffer], { type: 'application/pdf' });
+const pdfBlob = (bytes: Uint8Array) => new Blob([bytes.slice().buffer as ArrayBuffer], { type: 'application/pdf' });
+
+/**
+ * Bytes pdf-lib can embed, plus their type. JPEG/PNG embed as-is, except a
+ * JPEG whose EXIF orientation says the pixels are stored sideways (most
+ * phone photos): those are re-encoded through a canvas, which bakes the
+ * orientation in, instead of landing sideways in the PDF. Other image
+ * formats (WebP) always go through the canvas.
+ */
+async function embeddableImage(file: File): Promise<{ bytes: Uint8Array; type: 'jpg' | 'png' }> {
+  const isJpeg = file.type === 'image/jpeg' || /\.jpe?g$/i.test(file.name);
+  const isPng = file.type === 'image/png' || /\.png$/i.test(file.name);
+  if (isPng && file.type !== 'image/jpeg') return { bytes: await bytesOf(file), type: 'png' };
+  if (isJpeg) {
+    const bytes = await bytesOf(file);
+    if (jpegExifOrientation(bytes) === 1) return { bytes, type: 'jpg' };
+  }
+  const image = await loadImage(file);
+  try {
+    const blob = await canvasToBlob(
+      drawToCanvas(image.bitmap, image.width, image.height, { whiteBackground: true }), 'jpg', 0.92);
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), type: 'jpg' };
+  } finally {
+    image.bitmap.close();
+  }
+}
 
 function useFiles(multiple: boolean) {
   const [items, setItems] = useState<PickedFile[]>([]);
@@ -20,9 +45,11 @@ function useFiles(multiple: boolean) {
   }, [multiple]);
   const remove = (id: string) => setItems((prev) => prev.filter((x) => x.id !== id));
   const move = (index: number, direction: -1 | 1) => setItems((prev) => {
+    const target = index + direction;
+    if (index < 0 || index >= prev.length || target < 0 || target >= prev.length) return prev;
     const next = [...prev];
     const [item] = next.splice(index, 1);
-    next.splice(index + direction, 0, item);
+    next.splice(target, 0, item);
     return next;
   });
   return { items, results, setResults, onFiles, remove, move };
@@ -72,18 +99,12 @@ export function MergePdf() {
           const engine = await pdf();
           const parts: Uint8Array[] = [];
           for (const { file } of items) {
-            if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') { parts.push(await bytesOf(file)); continue; }
-            if (!file.type.startsWith('image/')) throw new Error(`"${file.name}" is not a PDF or an image.`);
-            let bytes: Uint8Array; let type: 'jpg' | 'png';
-            if (file.type === 'image/jpeg') { bytes = await bytesOf(file); type = 'jpg'; }
-            else if (file.type === 'image/png') { bytes = await bytesOf(file); type = 'png'; }
-            else {
-              const image = await loadImage(file);
-              const blob = await canvasToBlob(drawToCanvas(image.bitmap, image.width, image.height, { whiteBackground: true }), 'jpg', 0.92);
-              bytes = new Uint8Array(await blob.arrayBuffer()); type = 'jpg';
-              image.bitmap.close();
+            const isImage = file.type.startsWith('image/') || /\.(jpe?g|png|webp)$/i.test(file.name);
+            if (!isImage && (/\.pdf$/i.test(file.name) || file.type === 'application/pdf')) {
+              parts.push(await bytesOf(file)); continue;
             }
-            parts.push(await engine.imagesToPdf([{ bytes, type }], { pageSize: 'a4' }));
+            if (!isImage) throw new Error(`"${file.name}" is not a PDF or an image.`);
+            parts.push(await engine.imagesToPdf([await embeddableImage(file)], { pageSize: 'a4' }));
           }
           const merged = await engine.mergePdfs(parts);
           const total = items.reduce((sum, x) => sum + x.file.size, 0);
@@ -149,7 +170,9 @@ export function SplitPdf() {
             const part = await engine.extractPdfPages(bytes, indices);
             out.push({
               name: groups.length === 1
-                ? downloadName(items[0].file.name, `pages-${indices.map((i) => i + 1).join('-')}`, 'pdf')
+                ? downloadName(items[0].file.name, indices.length > 8
+                  ? `pages-${indices[0] + 1}-${indices[indices.length - 1] + 1}`
+                  : `pages-${indices.map((i) => i + 1).join('-')}`, 'pdf')
                 : downloadName(items[0].file.name, `part-${n + 1}-pages-${indices[0] + 1}-${indices[indices.length - 1] + 1}`, 'pdf'),
               blob: pdfBlob(part),
               note: `${indices.length} of ${total} pages, ${formatBytes(part.byteLength)}`,
@@ -202,8 +225,16 @@ export function OrganizePdf() {
         <div className="chip-row" role="group" aria-label="Quick page actions">
           <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder((prev) => [...prev].reverse())}>Reverse all</button>
           <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder(Array.from({ length: pages }, (_, i) => i))}>Reset order</button>
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder((prev) => prev.filter((pg) => pg % 2 === 0))}>Keep odd pages</button>
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder((prev) => prev.filter((pg) => pg % 2 === 1))}>Keep even pages</button>
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder((prev) => {
+            const kept = prev.filter((pg) => pg % 2 === 0);
+            if (!kept.length) { setError('There are no odd pages left in the current order. Reset the order first.'); return prev; }
+            return kept;
+          })}>Keep odd pages</button>
+          <button type="button" className="btn btn-ghost btn-small" onClick={() => setOrder((prev) => {
+            const kept = prev.filter((pg) => pg % 2 === 1);
+            if (!kept.length) { setError('There are no even pages left in the current order. Reset the order first.'); return prev; }
+            return kept;
+          })}>Keep even pages</button>
         </div>
       )}
       {pages > 0 && order.length === 0 && <p className="muted">All pages deleted. Add the PDF again to start over.</p>}
@@ -259,7 +290,7 @@ export function SignPdf() {
       <FileList items={items} onRemove={remove} />
       {pages > 0 && <p className="muted" aria-live="polite">This PDF has {pages} page{pages === 1 ? '' : 's'}.</p>}
       <div className="chip-row" role="group" aria-label="Signature style">
-        <button type="button" className={`btn btn-ghost btn-small${mode === 'draw' ? ' chip-active' : ''}`} aria-pressed={mode === 'draw'} onClick={() => setMode('draw')}>Draw it</button>
+        <button type="button" className={`btn btn-ghost btn-small${mode === 'draw' ? ' chip-active' : ''}`} aria-pressed={mode === 'draw'} onClick={() => { setMode('draw'); setHasDrawing(false); }}>Draw it</button>
         <button type="button" className={`btn btn-ghost btn-small${mode === 'type' ? ' chip-active' : ''}`} aria-pressed={mode === 'type'} onClick={() => setMode('type')}>Type it</button>
         <button type="button" className={`btn btn-ghost btn-small${mode === 'upload' ? ' chip-active' : ''}`} aria-pressed={mode === 'upload'} onClick={() => setMode('upload')}>Upload image</button>
       </div>
@@ -275,6 +306,8 @@ export function SignPdf() {
               const p = point(e);
               ctx.strokeStyle = '#0b2a4a'; ctx.lineWidth = 3; ctx.lineCap = 'round';
               ctx.beginPath(); ctx.moveTo(p.x, p.y);
+              ctx.lineTo(p.x + 0.1, p.y + 0.1); ctx.stroke();
+              setHasDrawing(true);
               (e.target as HTMLElement).setPointerCapture(e.pointerId);
             }}
             onPointerMove={(e) => {
@@ -285,6 +318,7 @@ export function SignPdf() {
               setHasDrawing(true);
             }}
             onPointerUp={() => { drawing.current = false; }}
+            onPointerCancel={() => { drawing.current = false; }}
           />
           <button type="button" className="btn btn-ghost btn-small" aria-label="Clear signature" onClick={clearPad}>Clear</button>
         </div>
@@ -336,7 +370,8 @@ export function SignPdf() {
           if (mode === 'upload') {
             if (!sigFile) throw new Error('Choose your signature image first.');
             const bytes = await bytesOf(sigFile);
-            if (sigFile.type === 'image/png') pngBytes = bytes; else jpgBytes = bytes;
+            if (sigFile.type === 'image/png' || (/\.png$/i.test(sigFile.name) && sigFile.type !== 'image/jpeg')) pngBytes = bytes;
+            else jpgBytes = bytes;
           }
           if (mode === 'draw') {
             if (!hasDrawing || !canvasRef.current) throw new Error('Draw your signature in the box first, or switch to Type it.');
@@ -344,10 +379,13 @@ export function SignPdf() {
             if (!blob) throw new Error('The signature could not be saved. Please draw it again.');
             pngBytes = new Uint8Array(await blob.arrayBuffer());
           }
-          const x = position.endsWith('left') ? 0.06 : position === 'bottom-centre' ? 0.33 : 0.58;
+          const widthFraction = sigSize / 100;
+          const x = position.endsWith('left') ? 0.06
+            : position === 'bottom-centre' ? (1 - widthFraction) / 2
+              : Math.max(0, 0.94 - widthFraction);
           const out = await engine.signPdf(await bytesOf(items[0].file), {
             pngBytes, jpgBytes, text: typed, pageIndex: page - 1, allPages,
-            x, y: position.startsWith('top') ? 0.88 : 0.06, widthFraction: sigSize / 100,
+            x, y: position.startsWith('top') ? 0.88 : 0.06, widthFraction,
           });
           setResults([{
             name: downloadName(items[0].file.name, 'signed', 'pdf'),
@@ -374,13 +412,38 @@ export function ImageToPdf() {
       <FileDrop label="Add images for your PDF" accept="image/jpeg,image/png,image/webp" multiple
         hint="One image per page, in the order shown." onFiles={onFiles} />
       <FileList items={items} onRemove={remove} onMove={move} />
-      <div className="field">
-        <label htmlFor="image-pdf-size">Page size</label>
-        <select id="image-pdf-size" value={pageSize} onChange={(e) => setPageSize(e.target.value as typeof pageSize)}>
-          <option value="a4">A4</option>
-          <option value="letter">Letter</option>
-          <option value="fit">Fit each page to the image</option>
-        </select>
+      <div className="field-row">
+        <div className="field">
+          <label htmlFor="image-pdf-size">Page size</label>
+          <select id="image-pdf-size" value={pageSize} onChange={(e) => setPageSize(e.target.value as typeof pageSize)}>
+            <option value="a4">A4</option>
+            <option value="letter">Letter</option>
+            <option value="fit">Fit each page to the image</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="image-pdf-orientation">Orientation</label>
+          <select id="image-pdf-orientation" value={orientation} disabled={pageSize === 'fit'}
+            onChange={(e) => setOrientation(e.target.value as typeof orientation)}>
+            <option value="auto">Auto, match each image</option>
+            <option value="portrait">Portrait</option>
+            <option value="landscape">Landscape</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="image-pdf-fit">Image on the page</label>
+          <select id="image-pdf-fit" value={fitMode} disabled={pageSize === 'fit'}
+            onChange={(e) => setFitMode(e.target.value as typeof fitMode)}>
+            <option value="fit">Fit whole image inside</option>
+            <option value="fill">Fill the page, crop edges</option>
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="image-pdf-margin">Margin: {margin} pt</label>
+          <input id="image-pdf-margin" type="range" min={0} max={72} step={6} value={margin}
+            disabled={pageSize === 'fit'} aria-label="Page margin in points"
+            onChange={(e) => setMargin(Number(e.target.value))} />
+        </div>
       </div>
       <ErrorBox message={error} />
       <button type="button" className="btn" disabled={busy} aria-label="Create PDF from images"
@@ -388,16 +451,7 @@ export function ImageToPdf() {
           if (!items.length) throw new Error('Add at least one image first.');
           const engine = await pdf();
           const images = [];
-          for (const { file } of items) {
-            if (file.type === 'image/jpeg') images.push({ bytes: await bytesOf(file), type: 'jpg' as const });
-            else if (file.type === 'image/png') images.push({ bytes: await bytesOf(file), type: 'png' as const });
-            else {
-              const image = await loadImage(file);
-              const blob = await canvasToBlob(drawToCanvas(image.bitmap, image.width, image.height, { whiteBackground: true }), 'jpg', 0.92);
-              images.push({ bytes: new Uint8Array(await blob.arrayBuffer()), type: 'jpg' as const });
-              image.bitmap.close();
-            }
-          }
+          for (const { file } of items) images.push(await embeddableImage(file));
           const out = await engine.imagesToPdf(images, { pageSize, orientation, margin, fit: fitMode });
           setResults([{ name: 'freefixbox-images.pdf', blob: pdfBlob(out), note: `${items.length} page${items.length === 1 ? '' : 's'}, ${formatBytes(out.byteLength)}` }]);
         })}>
@@ -419,10 +473,10 @@ export function ExactSizePdf({ preset }: { preset?: Preset }) {
       <div className="field">
         <label htmlFor="pdf-exact-target">Target size (KB)</label>
         <div className="chip-row" role="group" aria-label="Common target sizes">
-          {[100, 200, 500, 1024].map((kb) => (
+          {[50, 100, 200, 300, 500, 1024, 2048].map((kb) => (
             <button key={kb} type="button" className={`btn btn-ghost btn-small${targetKb === kb ? ' chip-active' : ''}`}
-              aria-label={`Set target to ${kb} KB`} aria-pressed={targetKb === kb} onClick={() => setTargetKb(kb)}>
-              {kb >= 1024 ? '1 MB' : `${kb} KB`}
+              aria-label={`Set target to ${kb >= 1024 ? `${kb / 1024} MB` : `${kb} KB`}`} aria-pressed={targetKb === kb} onClick={() => setTargetKb(kb)}>
+              {kb >= 1024 ? `${kb / 1024} MB` : `${kb} KB`}
             </button>
           ))}
         </div>
@@ -436,15 +490,16 @@ export function ExactSizePdf({ preset }: { preset?: Preset }) {
       <button type="button" className="btn" disabled={busy} aria-label="Shrink PDF to target size"
         onClick={() => run(async () => {
           requirePdf(items);
-          if (!(targetKb >= 10)) throw new Error('Choose a target of at least 10 KB.');
+          const target = Math.round(targetKb);
+          if (!(target >= 10)) throw new Error('Choose a target of at least 10 KB.');
           const engine = await pdf();
-          const result = await engine.compressPdfBestEffort(await bytesOf(items[0].file), targetKb * 1024);
+          const result = await engine.compressPdfBestEffort(await bytesOf(items[0].file), target * 1024);
           setResults([{
-            name: downloadName(items[0].file.name, `${targetKb}kb`, 'pdf'),
+            name: downloadName(items[0].file.name, `${target}kb`, 'pdf'),
             blob: pdfBlob(result.bytes),
             note: result.reached
-              ? `${formatBytes(result.originalSize)} to ${formatBytes(result.size)}, under ${targetKb} KB`
-              : `${formatBytes(result.originalSize)} to ${formatBytes(result.size)}. That is the smallest this browser method can reach, still over ${targetKb} KB. Splitting the PDF may help.`,
+              ? `${formatBytes(result.originalSize)} to ${formatBytes(result.size)}, under ${target} KB`
+              : `${formatBytes(result.originalSize)} to ${formatBytes(result.size)}. That is the smallest this browser method can reach, still over ${target} KB. Splitting the PDF may help.`,
           }]);
         })}>
         {busy ? 'Shrinking...' : `Shrink to under ${targetKb} KB`}
@@ -481,6 +536,7 @@ export function PdfToJpg() {
           <select id="pdf-jpg-format" value={format} onChange={(e) => setFormat(e.target.value as 'jpg' | 'png' | 'webp')}>
             <option value="jpg">JPG, smaller files</option>
             <option value="png">PNG, sharper text</option>
+            <option value="webp">WebP, smallest files</option>
           </select>
         </div>
         <div className="field">
@@ -492,6 +548,10 @@ export function PdfToJpg() {
             <option value="3">Print, 216 DPI</option>
           </select>
         </div>
+        <label className="check">
+          <input type="checkbox" checked={grayscale} onChange={(e) => setGrayscale(e.target.checked)} />
+          Black and white (grayscale)
+        </label>
         <div className="field">
           <label htmlFor="pdf-jpg-pages">Pages (blank means all)</label>
           <input id="pdf-jpg-pages" type="text" placeholder="For example 1-3, 5" value={ranges}
@@ -558,6 +618,9 @@ export function PdfToJpg() {
             }
             setResults(out);
             setProgress(`Done. ${out.length} page${out.length === 1 ? '' : 's'} converted.`);
+          } catch (e) {
+            setProgress('');
+            throw e;
           } finally {
             await loadingTask.destroy();
           }

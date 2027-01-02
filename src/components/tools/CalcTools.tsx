@@ -598,7 +598,9 @@ export function ColorConverter() {
         <div className="field"><label htmlFor="color-input">Colour (HEX, RGB or HSL)</label>
           <input id="color-input" value={input} onChange={(e) => setInput(e.target.value)} placeholder="#0b7fc1" /></div>
         <div className="field"><label htmlFor="color-picker">Or pick one</label>
-          <input id="color-picker" type="color" value={result?.hex ?? '#0b7fc1'} onChange={(e) => setInput(e.target.value)} /></div>
+          {/* The native picker only accepts #rrggbb, so an 8-digit alpha hex
+            is trimmed to its opaque part instead of falling back to black. */}
+          <input id="color-picker" type="color" value={result?.hex.slice(0, 7) ?? '#0b7fc1'} onChange={(e) => setInput(e.target.value)} /></div>
       </div>
       {result && <div className="swatch" style={{ background: result.hex }} role="img" aria-label={`Colour preview of ${result.hex}`} />}
       <ErrorBox message={error} />

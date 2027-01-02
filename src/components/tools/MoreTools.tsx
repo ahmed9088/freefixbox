@@ -282,15 +282,19 @@ export function ExtractEmailsUrls() {
 
 export function WordFrequency() {
   const [text, setText] = useState('');
-  const [r, error] = attempt(() => (text ? wordFrequency(text, 30) : null));
+  const [limit, setLimit] = useState('30');
+  const [r, error] = attempt(() => (text ? wordFrequency(text, Number(limit)) : null));
   const output = r ? r.top.map((w) => `${w.word}: ${w.count} (${w.percent}%)`).join('\n') : '';
   return (
     <div className="tool">
       <TextIn id="freq-input" label="Your text" value={text} onChange={setText} placeholder="Paste an essay, article or page copy." rows={9} />
+      <SelectIn id="freq-limit" label="Show" value={limit} onChange={setLimit} options={[
+        ['10', 'Top 10 words'], ['30', 'Top 30 words'], ['50', 'Top 50 words'], ['100', 'Top 100 words'],
+      ]} />
       <ErrorBox message={error} />
       {r && <Stats items={[['Total words', r.total], ['Unique words', r.unique]]} />}
       <OutputArea id="freq-output" label="Most used words" value={output} rows={10} />
-      <Actions copyText={output} onReset={() => setText('')} />
+      <Actions copyText={output} onReset={() => { setText(''); setLimit('30'); }} />
     </div>
   );
 }
@@ -408,7 +412,7 @@ export function JsonToCsv() {
       ]} />
       <Check label="Flatten nested objects into columns like address.city" checked={flatten} onChange={setFlatten} />
       <ErrorBox message={error} />
-      {r && <p className="muted" aria-live="polite">{r.split('\n').length - 1} row{r.split('\n').length === 2 ? '' : 's'} converted. Copy and save as a .csv file, or paste straight into a spreadsheet.</p>}
+      {r && <p className="muted" aria-live="polite">{r.split('\n').length - 1} row{r.split('\n').length === 2 ? '' : 's'} converted. Copy and save as a .csv file, or paste straight into a spreadsheet. Text that a spreadsheet would run as a formula is marked as plain text for safety.</p>}
       <OutputArea id="json-csv-output" label="CSV" value={r ?? ''} rows={9} />
       <Actions copyText={r ?? ''} onReset={() => { setText(''); setDelimiter('comma'); setFlatten(false); }} />
     </div>
@@ -497,7 +501,7 @@ export function RegexTester() {
       ]} />
       <div className="field-row">
         <div className="field"><label htmlFor="regex-pattern">Pattern</label><input id="regex-pattern" type="text" value={pattern} onChange={(e) => { setPattern(e.target.value); setPreset('custom'); }} /></div>
-        <div className="field"><label htmlFor="regex-flags">Flags (g, i, m, s, u, y)</label><input id="regex-flags" type="text" value={flags} onChange={(e) => setFlags(e.target.value)} /></div>
+        <div className="field"><label htmlFor="regex-flags">Flags (g, i, m, s, u, y, d, v)</label><input id="regex-flags" type="text" value={flags} onChange={(e) => setFlags(e.target.value)} /></div>
       </div>
       <TextIn id="regex-text" label="Test text" value={text} onChange={setText} placeholder="Paste text to search." />
       <Check label="Also preview a replacement ($1, $& work)" checked={showReplace} onChange={setShowReplace} />
@@ -542,13 +546,15 @@ export function MarkdownPreview() {
   const [view, setView] = useState('both');
   const [headingIds, setHeadingIds] = useState(false);
   const [html, error] = attempt(() => (text ? markdownToHtml(text, { headingIds }) : ''));
+  const [previewHtml] = attempt(() => (text ? markdownToHtml(text, { headingIds, blockRemoteImages: true }) : ''));
   const words = text.trim() === '' ? 0 : text.trim().split(/\s+/).length;
   return (
     <div className="tool">
       <TextIn id="md-input" label="Markdown" value={text} onChange={setText} placeholder="# Heading" rows={9} />
       <p className="muted">
         Supports headings, bold, italic, strikethrough, links, images, lists, task lists, tables,
-        quotes and code blocks. Raw HTML is shown as text, never run. {words} word{words === 1 ? '' : 's'}.
+        quotes and code blocks. Raw HTML is shown as text, never run, and remote images are not
+        loaded in the preview, so previewing makes no third-party request. {words} word{words === 1 ? '' : 's'}.
       </p>
       <SelectIn id="md-view" label="Show" value={view} onChange={setView} options={[
         ['both', 'Preview and HTML'], ['preview', 'Preview only'], ['html', 'HTML only'],
@@ -559,7 +565,7 @@ export function MarkdownPreview() {
         <div className="field">
           <span id="md-preview-label"><strong>Preview</strong></span>
           {/* markdownToHtml escapes all input first; no raw HTML from the user can run. */}
-          <div className="panel" role="region" aria-labelledby="md-preview-label" dangerouslySetInnerHTML={{ __html: html || '' }} />
+          <div className="panel" role="region" aria-labelledby="md-preview-label" dangerouslySetInnerHTML={{ __html: previewHtml || '' }} />
         </div>
       )}
       {view !== 'preview' && <OutputArea id="md-output" label="HTML output" value={html ?? ''} rows={8} />}

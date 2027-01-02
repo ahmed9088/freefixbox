@@ -84,6 +84,7 @@ export function ImageCompressor() {
               if (!(targetKb >= 5)) throw new Error('Choose a target of at least 5 KB.');
               encoded = await compressToExactSize(image, targetKb * 1024, format);
             } else {
+              if (mode === 'maxwidth' && !(maxWidth >= 50 && maxWidth <= 10000)) throw new Error('Choose a maximum width between 50 and 10000 px.');
               const scale = mode === 'maxwidth' && image.width > maxWidth ? maxWidth / image.width : 1;
               encoded = await encodeAt(image, format, quality / 100, scale);
             }
@@ -119,10 +120,10 @@ export function ExactSizeImage({ preset }: { preset?: Preset }) {
       <div className="field">
         <label htmlFor="exact-target">Target size (KB)</label>
         <div className="chip-row" role="group" aria-label="Common target sizes">
-          {[20, 50, 100, 200, 500].map((kb) => (
+          {[10, 20, 25, 30, 50, 100, 200, 500, 1024].map((kb) => (
             <button key={kb} type="button" className={`btn btn-ghost btn-small${targetKb === kb ? ' chip-active' : ''}`}
-              aria-label={`Set target to ${kb} KB`} aria-pressed={targetKb === kb} onClick={() => setTargetKb(kb)}>
-              {kb} KB
+              aria-label={`Set target to ${kb >= 1024 ? '1 MB' : `${kb} KB`}`} aria-pressed={targetKb === kb} onClick={() => setTargetKb(kb)}>
+              {kb >= 1024 ? '1 MB' : `${kb} KB`}
             </button>
           ))}
         </div>
@@ -247,6 +248,7 @@ export function ImageResizer({ preset }: { preset?: Preset }) {
             const plan = mode === 'preset'
               ? resizePlan(image.width, image.height, { mode: 'pixels', width: chosen.width, height: chosen.height, fit })
               : resizePlan(image.width, image.height, { mode, width, height, percent, fit });
+            if (plan.width > 10000 || plan.height > 10000) throw new Error('That size is over 10000 px on a side. Choose a smaller size.');
             const canvas = drawToCanvas(image.bitmap, plan.width, plan.height,
               { whiteBackground: format === 'jpg', crop: plan.crop || undefined });
             const blob = await canvasToBlob(canvas, format, 0.9);
@@ -314,6 +316,7 @@ export function ImageConverter({ preset }: { preset?: Preset }) {
         onClick={() => run(async () => {
           requireImages(items);
           const out: ResultItem[] = [];
+          if (!(maxWidth === 0 || (maxWidth >= 16 && maxWidth <= 10000))) throw new Error('Limit width must be 0 (keep size) or between 16 and 10000 px.');
           for (const { file } of items) {
             const image = await loadImage(file);
             const scale = maxWidth > 0 && image.width > maxWidth ? maxWidth / image.width : 1;
@@ -347,7 +350,7 @@ export function PhotoSizeForForms({ preset }: { preset?: Preset }) {
   const chosen = photoPreset(presetId);
   return (
     <div className="tool">
-      <FileDrop label="Add your photo" accept={IMAGE_ACCEPT} hint="One photo. It is centre-cropped to the shape the form asks for." onFiles={onFiles} />
+      <FileDrop label="Add your photo" accept={IMAGE_ACCEPT} hint="One photo. It is cropped to the shape the form asks for, keeping the part you choose below." onFiles={onFiles} />
       <FileList items={items} onRemove={remove} />
       <div className="field-row">
         <div className="field">
@@ -356,6 +359,14 @@ export function PhotoSizeForForms({ preset }: { preset?: Preset }) {
             {PHOTO_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <span className="muted">{chosen.note}</span>
+        </div>
+        <div className="field">
+          <label htmlFor="photo-crop-from">Keep which part of the photo</label>
+          <select id="photo-crop-from" value={cropFrom} onChange={(e) => setCropFrom(e.target.value as typeof cropFrom)}>
+            <option value="top">Top (keeps the head in frame)</option>
+            <option value="centre">Centre</option>
+            <option value="bottom">Bottom</option>
+          </select>
         </div>
         <div className="field">
           <label htmlFor="photo-target">Also keep under (KB)</label>
@@ -375,6 +386,8 @@ export function PhotoSizeForForms({ preset }: { preset?: Preset }) {
           let sw = image.width; let sh = image.height;
           if (sourceRatio > targetRatio) sw = Math.round(image.height * targetRatio);
           else sh = Math.round(image.width / targetRatio);
+          sw = Math.min(image.width, Math.max(1, sw));
+          sh = Math.min(image.height, Math.max(1, sh));
           const crop = { sx: Math.round((image.width - sw) / 2), sy: cropFrom === 'top' ? 0 : cropFrom === 'bottom' ? image.height - sh : Math.round((image.height - sh) / 2), sw, sh };
           const canvas = drawToCanvas(image.bitmap, chosen.width, chosen.height, { whiteBackground: true, crop });
           let blob = await canvasToBlob(canvas, 'jpg', 0.9);

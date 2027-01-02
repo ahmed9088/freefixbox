@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { formatBytes } from '@/lib/fileLogic';
+import { formatBytes, partitionAcceptedFiles, uniqueDownloadNames } from '@/lib/fileLogic';
 
 export interface PickedFile { id: string; file: File }
 
@@ -25,25 +25,56 @@ export function FileDrop({
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = useState(false);
+  const [message, setMessage] = useState('');
+
+  // The picker filters by accept, but drag and drop and paste do not.
+  // Check every route the same way, keep the files that fit, and say
+  // plainly which ones were left out instead of failing inside a tool.
+  const receive = (files: File[]) => {
+    if (!files.length) return;
+    const { accepted, rejected } = partitionAcceptedFiles(files, accept);
+    const notes: string[] = [];
+    if (rejected.length) {
+      const names = rejected.slice(0, 3).map((f) => f.name).join(', ');
+      const extra = rejected.length > 3 ? ` and ${rejected.length - 3} more` : '';
+      notes.push(`Not added, wrong file type for this tool: ${names}${extra}.`);
+    }
+    if (!multiple && accepted.length > 1) {
+      notes.push(`This tool uses one file, so only ${accepted[0].name} was added.`);
+    }
+    setMessage(notes.join(' '));
+    if (accepted.length) onFiles(multiple ? accepted : accepted.slice(0, 1));
+  };
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const files = [...(e.clipboardData?.files || [])];
-      if (files.length) onFiles(multiple ? files : files.slice(0, 1));
+      if (!files.length) return;
+      // Pasting into a text field on the same page (a watermark, a
+      // caption) must not also swap the tool's file behind the scenes.
+      const target = e.target as HTMLElement | null;
+      if (target && (target.isContentEditable
+        || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+      receive(files);
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
-  }, [multiple, onFiles]);
+    // receive reads the current accept/multiple/onFiles props.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accept, multiple, onFiles]);
 
   return (
     <div
       className={`dropzone${dragging ? ' dropzone-active' : ''}`}
       onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-      onDragLeave={() => setDragging(false)}
+      onDragLeave={(e) => {
+        // Moving over the title or button inside the zone also fires
+        // dragleave; only clear the highlight when truly leaving.
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+      }}
       onDrop={(e) => {
         e.preventDefault(); setDragging(false);
-        const files = [...e.dataTransfer.files];
-        if (files.length) onFiles(multiple ? files : files.slice(0, 1));
+        receive([...e.dataTransfer.files]);
       }}
     >
       <p className="dropzone-title">{label}</p>
@@ -54,8 +85,9 @@ export function FileDrop({
       <input
         ref={inputRef} type="file" accept={accept} multiple={multiple} hidden
         aria-label={label}
-        onChange={(e) => { if (e.target.files?.length) onFiles([...e.target.files]); e.target.value = ''; }}
+        onChange={(e) => { if (e.target.files?.length) receive([...e.target.files]); e.target.value = ''; }}
       />
+      {message && <p className="tool-error dropzone-message" role="alert">{message}</p>}
     </div>
   );
 }
@@ -106,16 +138,21 @@ function ResultThumb({ blob, name }: { blob: Blob; name: string }) {
 
 export function ResultList({ results }: { results: ResultItem[] }) {
   if (!results.length) return null;
+  // Two inputs can share a name (IMG_0001.jpg from two folders), and some
+  // tools build names without checking. Dedupe once here so the name on
+  // screen is exactly the name saved, for single downloads and Download
+  // all alike, instead of the browser silently renaming the second file.
+  const names = uniqueDownloadNames(results.map((r) => r.name));
   return (
     <div className="result-list" aria-live="polite">
       <h3>Your files are ready</h3>
       <ul className="file-list">
-        {results.map((r) => (
-          <li key={r.name}>
-            <ResultThumb blob={r.blob} name={r.name} />
-            <span className="file-name">{r.name}</span>
+        {results.map((r, i) => (
+          <li key={`${i}-${names[i]}`}>
+            <ResultThumb blob={r.blob} name={names[i]} />
+            <span className="file-name">{names[i]}</span>
             <span className="muted">{r.note}</span>
-            <button type="button" className="btn btn-small" aria-label={`Download ${r.name}`} onClick={() => downloadBlob(r.blob, r.name)}>
+            <button type="button" className="btn btn-small" aria-label={`Download ${names[i]}`} onClick={() => downloadBlob(r.blob, names[i])}>
               Download
             </button>
           </li>
@@ -124,7 +161,7 @@ export function ResultList({ results }: { results: ResultItem[] }) {
       {results.length > 1 && (
         <button
           type="button" className="btn btn-ghost" aria-label="Download all results"
-          onClick={() => results.forEach((r, i) => setTimeout(() => downloadBlob(r.blob, r.name), i * 350))}
+          onClick={() => results.forEach((r, i) => setTimeout(() => downloadBlob(r.blob, names[i]), i * 350))}
         >
           Download all
         </button>
