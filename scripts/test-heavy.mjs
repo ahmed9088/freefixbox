@@ -26,6 +26,86 @@ check('instant search finds tools by plain words and synonyms', () => {
   assert.equal(top('merge pdf'), 'merge-pdf');
   assert.ok(searchTools(registry.tools, '100kb').some((t) => t.slug.includes('exact-size')));
   assert.ok(searchTools(registry.tools, 'photo smaller').length > 0);
+  assert.equal(top('barcode'), 'barcode-generator');
+  assert.equal(top('ean label'), 'barcode-generator');
+  assert.equal(top('upc'), 'barcode-generator');
+  assert.equal(top('zakat'), 'zakat-calculator');
+  assert.equal(top('nisab'), 'zakat-calculator');
+  assert.equal(top('ramadan zakat'), 'zakat-calculator');
+  assert.equal(top('invoice'), 'invoice-generator');
+  assert.equal(top('bill'), 'invoice-generator');
+  assert.equal(top('receipt'), 'invoice-generator');
+  // Alternate spellings and trade words for the three newest tools.
+  // zakah, zakaat and gtin used to return nothing at all, and the
+  // phrases below ranked QR, collage and passport tools first.
+  assert.equal(top('zakah'), 'zakat-calculator');
+  assert.equal(top('zakaat'), 'zakat-calculator');
+  assert.equal(top('gtin'), 'barcode-generator');
+  assert.equal(top('product code'), 'barcode-generator');
+  assert.equal(top('bill maker'), 'invoice-generator');
+  assert.equal(top('receipt maker'), 'invoice-generator');
+  // Plain phrases whose words point at the wrong tool: "text from
+  // image" opened the PDF text extractor, "merge photos" opened
+  // Merge PDF with no collage tool in the results, and "remove
+  // background" opened the in-testing Background Remover instead of
+  // the live Remove Solid Background.
+  assert.equal(top('text from image'), 'image-to-text');
+  assert.equal(top('text from photo'), 'image-to-text');
+  assert.equal(top('extract text from image'), 'image-to-text');
+  assert.equal(top('extract text from pdf'), 'extract-text-from-pdf');
+  assert.equal(top('merge photos'), 'image-collage-maker');
+  // Merge PDF really does merge images into a PDF, so it keeps that one.
+  assert.equal(top('merge images'), 'merge-pdf');
+  assert.equal(top('combine photos'), 'image-collage-maker');
+  assert.equal(top('join photos'), 'image-collage-maker');
+  assert.equal(top('remove background'), 'remove-solid-background');
+  assert.equal(top('background remove'), 'remove-solid-background');
+  assert.equal(top('transparent background'), 'remove-solid-background');
+  assert.equal(top('remove bg'), 'remove-solid-background');
+  // The exact name still finds the in-testing tool, labelled as such.
+  assert.equal(top('background remover'), 'background-remover');
+  // Conversion direction: word-by-word scoring used to rank the
+  // reverse tool first, so "jpg to pdf" opened PDF to JPG and
+  // "speech to text" opened Text to Speech.
+  assert.equal(top('jpg to pdf'), 'image-to-pdf');
+  assert.equal(top('jpeg to pdf'), 'image-to-pdf');
+  assert.equal(top('png to pdf'), 'image-to-pdf');
+  assert.equal(top('pdf to jpg'), 'pdf-to-jpg');
+  assert.equal(top('speech to text'), 'voice-notes');
+  assert.equal(top('text to speech'), 'text-to-speech');
+  assert.equal(top('markdown to html'), 'markdown-preview');
+  assert.equal(top('html to markdown'), 'html-to-markdown');
+  assert.equal(top('png to jpg'), 'image-converter');
+  assert.equal(top('jpg to png'), 'image-converter');
+  assert.equal(top('webp to jpg'), 'image-converter');
+  assert.equal(top('csv to json'), 'csv-to-json');
+  assert.equal(top('json to csv'), 'json-to-csv');
+  // Stop words used to score like real words, so "a", "in", "to",
+  // "how to" and "free" each returned a full page of unrelated
+  // tools, and "hex to rgb" ranked "... to ..." tools above the
+  // colour converter, which did not appear at all.
+  for (const junk of ['a', 'in', 'to', 'how to', 'free', 'free online']) {
+    assert.equal(searchTools(registry.tools, junk).length, 0, junk);
+  }
+  assert.equal(top('hex to rgb'), 'color-converter');
+  assert.equal(top('rgb to hex'), 'color-converter');
+  // Plurals and the names people type instead of the tool name:
+  // "hashtags" and "md5" returned nothing, "minify js" never reached
+  // the JavaScript minifier, "format json" opened the CSV converter,
+  // "instagram size" opened the caption formatter, and "download
+  // time" opened the time zone converter.
+  assert.equal(top('hashtags'), 'hashtag-generator');
+  assert.equal(top('md5'), 'hash-generator');
+  assert.equal(top('sha512'), 'hash-generator');
+  assert.equal(top('minify js'), 'javascript-minifier');
+  assert.equal(top('minify css'), 'css-minifier');
+  assert.equal(top('format json'), 'json-formatter');
+  assert.equal(top('instagram size'), 'social-media-size-checker');
+  assert.equal(top('download time'), 'file-size-converter');
+  // No such tools exist, so these must say so instead of showing junk.
+  assert.equal(searchTools(registry.tools, 'video to gif').length, 0);
+  // A bare category word ties across many tools; popular ones first.
+  assert.equal(top('pdf'), 'merge-pdf');
   assert.equal(searchTools(registry.tools, 'zzzzqq').length, 0);
   const popular = searchTools(registry.tools, '');
   assert.ok(popular.length >= 8 && popular.every((t) => t.status === 'live'));

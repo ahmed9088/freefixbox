@@ -30,6 +30,35 @@ for (const t of r.tools) {
     if (!toolSlugs.has(related)) errors.push(`tool ${t.slug} related ${related} is not in the registry`);
     if (related === t.slug) errors.push(`tool ${t.slug} lists itself as related`);
   }
+  if (t.status === 'live') {
+    // Related cards are the main contextual links between tool pages.
+    // A live page must offer three distinct, working next steps, never a
+    // card for a tool that is still in testing.
+    const related = t.related || [];
+    if (related.length !== 3) errors.push(`tool ${t.slug} needs exactly 3 related tools, has ${related.length}`);
+    if (new Set(related).size !== related.length) errors.push(`tool ${t.slug} lists a related tool twice`);
+    for (const slug of related) {
+      const target = r.tools.find((x) => x.slug === slug);
+      if (target && target.status !== 'live') {
+        errors.push(`tool ${t.slug} lists ${slug} as related but it is ${target.status}, not live`);
+      }
+    }
+  }
+}
+// No live tool may be left without a contextual link in: every live tool
+// needs at least one incoming related link from another live tool, so new
+// tools cannot quietly become orphans that only the index pages mention.
+const relatedIncoming = new Map(r.tools.map((t) => [t.slug, 0]));
+for (const t of r.tools) {
+  if (t.status !== 'live') continue;
+  for (const slug of t.related || []) {
+    if (relatedIncoming.has(slug)) relatedIncoming.set(slug, relatedIncoming.get(slug) + 1);
+  }
+}
+for (const t of r.tools) {
+  if (t.status === 'live' && relatedIncoming.get(t.slug) === 0) {
+    errors.push(`tool ${t.slug} has no incoming related link from any live tool`);
+  }
 }
 for (const p of r.presets) {
   req(p, ['slug', 'name', 'parentTool', 'preset', 'description', 'status'], 'preset ' + p.slug);
@@ -42,7 +71,55 @@ for (const p of r.presets) {
     errors.push(`preset ${p.slug} is live but preconfigures nothing`);
   }
 }
-for (const g of r.guides) req(g, ['slug', 'name', 'toolSlug', 'description', 'status'], 'guide ' + g.slug);
+const presetSlugs = new Set(r.presets.map((p) => p.slug));
+const presetDescriptions = new Map();
+const presetConfigs = new Map();
+for (const p of r.presets) {
+  if (p.status === 'live' && p.description.length < 90) {
+    errors.push(`preset ${p.slug} live description too thin (${p.description.length} chars)`);
+  }
+  // Preset pages must not be near-duplicates of each other: every live
+  // preset needs its own description and its own preconfigured values.
+  if (p.status === 'live') {
+    if (presetDescriptions.has(p.description)) {
+      errors.push(`preset ${p.slug} duplicates the description of ${presetDescriptions.get(p.description)}`);
+    }
+    presetDescriptions.set(p.description, p.slug);
+    const config = `${p.parentTool}:${JSON.stringify(p.preset)}`;
+    if (presetConfigs.has(config)) {
+      errors.push(`preset ${p.slug} preconfigures the same values as ${presetConfigs.get(config)}`);
+    }
+    presetConfigs.set(config, p.slug);
+  }
+}
+for (const g of r.guides) {
+  req(g, ['slug', 'name', 'toolSlug', 'description', 'status'], 'guide ' + g.slug);
+  if (!toolSlugs.has(g.toolSlug) && !presetSlugs.has(g.toolSlug)) {
+    errors.push(`guide ${g.slug} toolSlug ${g.toolSlug} is not a tool or preset`);
+  }
+  if (g.status === 'live' && (!Array.isArray(g.body) || g.body.length < 3)) {
+    errors.push(`guide ${g.slug} is live but has no real body steps`);
+  }
+  // The byline date must be a real month the guide was written or updated,
+  // in the exact form the guide page prints.
+  if (g.updated !== undefined
+    && !/^(January|February|March|April|May|June|July|August|September|October|November|December) \d{4}$/.test(g.updated)) {
+    errors.push(`guide ${g.slug} updated "${g.updated}" is not in "Month YYYY" form`);
+  }
+  for (const link of g.links || []) {
+    if (!toolSlugs.has(link.slug) && !presetSlugs.has(link.slug)) {
+      errors.push(`guide ${g.slug} links to unknown ${link.slug}`);
+    }
+    if (link.slug === g.toolSlug) errors.push(`guide ${g.slug} links to its own tool as related`);
+  }
+}
+const infoSeen = new Set();
+for (const p of r.infoPages) {
+  req(p, ['slug', 'name'], 'infoPage ' + p.slug);
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(p.slug || '')) errors.push(`infoPage ${p.slug} has invalid slug`);
+  if (infoSeen.has(p.slug)) errors.push(`duplicate infoPage ${p.slug}`);
+  infoSeen.add(p.slug);
+}
 
 // A tool may only be "live" when a real component exists in the workbench map,
 // and every component in the map must be marked live. This stops placeholder
@@ -61,8 +138,11 @@ for (const t of r.tools) {
 // The client search index must match the registry, or search goes stale.
 try {
   const index = JSON.parse(fs.readFileSync(new URL('../src/content/toolIndex.json', import.meta.url), 'utf8'));
-  const fresh = r.tools.map((t) => t.slug).join(',');
-  if (index.map((t) => t.slug).join(',') !== fresh) {
+  const fresh = r.tools.map((t) => ({
+    slug: t.slug, name: t.name, category: t.category,
+    description: t.description, status: t.status, keywords: t.keywords,
+  }));
+  if (JSON.stringify(index) !== JSON.stringify(fresh)) {
     errors.push('toolIndex.json is stale: run node scripts/generate-search-index.mjs');
   }
 } catch {

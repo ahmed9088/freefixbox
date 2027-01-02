@@ -1,5 +1,6 @@
 // Unit tests for the pure tool logic. Run: npm test
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import * as L from '../src/lib/toolLogic.js';
 import * as F from '../src/lib/fileLogic.js';
 import * as P from '../src/lib/pdfLogic.js';
@@ -7,6 +8,11 @@ import * as M from '../src/lib/moreLogic.js';
 import * as W from '../src/lib/wave4Logic.js';
 import * as V from '../src/lib/wave5Logic.js';
 import * as S from '../src/lib/solidBgLogic.js';
+import * as CR from '../src/lib/creatorLogic.js';
+import * as DV from '../src/lib/devLogic.js';
+import * as CA from '../src/lib/calcLogic.js';
+import * as NT from '../src/lib/newToolsLogic.js';
+import * as ER from '../src/lib/errorLogic.js';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 
 let passed = 0;
@@ -17,6 +23,39 @@ check('word counter counts words, sentences, paragraphs', () => {
   const r = L.countText('Hello world. This is FreeFixBox!\n\nSecond paragraph here.');
   assert.equal(r.words, 8); assert.equal(r.sentences, 3); assert.equal(r.paragraphs, 2);
   assert.equal(L.countText('').words, 0);
+});
+check('sentence count ignores decimals, titles, initials and closing quotes', () => {
+  // Each of these used to over-count: 3.5, Mr./Dr., J. R. R. and "Stop."
+  // were all read as sentence ends.
+  assert.equal(L.countSentences('The price is 3.5 dollars. It rose today.'), 2);
+  assert.equal(L.countSentences('Version 2.0 is out! Download it now.'), 2);
+  assert.equal(L.countSentences('Mr. Smith and Dr. Khan met at 5 p.m. They talked.'), 2);
+  assert.equal(L.countSentences('J. R. R. Tolkien wrote books. Many read them.'), 2);
+  assert.equal(L.countSentences('Ali vs. Ahmed won. Great.'), 2);
+  assert.equal(L.countSentences('See Fig. 2 for details. It helps.'), 2);
+  assert.equal(L.countSentences('Use e.g. this one. Or i.e. that one.'), 2);
+  assert.equal(L.countSentences('He said "Stop."'), 1);
+  assert.equal(L.countSentences('(Hello.)'), 1);
+  assert.equal(L.countSentences('Email me at a@b.com. Thanks.'), 2);
+  assert.equal(L.countText('Mr. Smith paid 3.5 dollars. He left.').averageSentenceWords, 3.5);
+});
+check('sentence count handles Urdu marks, ellipsis and missing endings', () => {
+  assert.equal(L.countSentences('یہ ایک ٹیسٹ ہے۔ دوسرا جملہ۔'), 2);
+  assert.equal(L.countSentences('کیا حال ہے؟ میں ٹھیک ہوں۔'), 2);
+  assert.equal(L.countSentences('Wait… what? Yes.'), 2);
+  assert.equal(L.countSentences('What?! Really!! Yes.'), 3);
+  assert.equal(L.countSentences('Hello world'), 1);
+  assert.equal(L.countSentences('First. Second without end'), 2);
+  assert.equal(L.countSentences('One line\nAnother line'), 1);
+  assert.equal(L.countSentences('...'), 0);
+  assert.equal(L.countSentences(''), 0);
+});
+check('word counter, character counter and reading time agree on sentences', () => {
+  const text = 'Dr. Khan charged 3.5 thousand. Mr. Smith paid. "Done."';
+  assert.equal(L.countText(text).sentences, 3);
+  assert.equal(M.characterStats(text).sentences, 3);
+  assert.equal(M.readingTime(text).sentences, 3);
+  assert.equal(M.characterStats('یہ ایک ٹیسٹ ہے۔ دوسرا جملہ۔').sentences, 2);
 });
 check('case converter modes', () => {
   assert.equal(L.convertCase('hello world', 'upper'), 'HELLO WORLD');
@@ -29,6 +68,21 @@ check('case converter modes', () => {
 check('slug generator strips accents and punctuation', () => {
   assert.equal(L.slugify('  Café Menu: 10 Best Items! '), 'cafe-menu-10-best-items');
   assert.equal(L.slugify('---'), '');
+});
+check('apostrophes and non-decomposing letters stay inside identifier words', () => {
+  // An apostrophe inside a word is not a word break: these used to come
+  // out as donTStopItSFine, don_t_stop_it_s_fine and ahmed-s-guide.
+  assert.equal(L.convertCase("don't stop it's fine", 'camel'), 'dontStopItsFine');
+  assert.equal(L.convertCase("don't stop it's fine", 'snake'), 'dont_stop_its_fine');
+  assert.equal(L.convertCase('don’t stop', 'pascal'), 'DontStop');
+  assert.equal(L.convertCase("'hello' world", 'snake'), 'hello_world');
+  assert.equal(L.slugify("Ahmed's Guide to Karachi's Best Cafés"),
+    'ahmeds-guide-to-karachis-best-cafes');
+  // Letters NFKD cannot decompose must transliterate, not vanish and
+  // split the word ("Straße" was "stra-e", "Łódź" was "odz").
+  assert.equal(L.slugify('Straße Æsop Œuvre Øya Łódź'),
+    'strasse-aesop-oeuvre-oya-lodz');
+  assert.equal(L.convertCase('straße fest', 'pascal'), 'StrasseFest');
 });
 check('duplicate lines remover', () => {
   const r = L.dedupeLines('apple\nApple\nbanana\napple\n\n');
@@ -140,6 +194,28 @@ await checkAsync('page ranges parse and reject bad input', async () => {
   assert.throws(() => F.parsePageRanges('', 5), /Type the pages/);
 });
 
+await checkAsync('multipurpose modes: resize plans and split groups', async () => {
+  assert.deepEqual(F.resizePlan(2000, 1000, { mode: 'percent', percent: 50 }), { width: 1000, height: 500, crop: null });
+  assert.deepEqual(F.resizePlan(2000, 1000, { mode: 'longest-side', width: 800 }), { width: 800, height: 400, crop: null });
+  assert.deepEqual(F.resizePlan(1000, 2000, { mode: 'longest-side', width: 800 }), { width: 400, height: 800, crop: null });
+  const fill = F.resizePlan(2000, 1000, { mode: 'pixels', width: 1080, height: 1080, fit: 'fill-crop' });
+  assert.equal(fill.width, 1080); assert.deepEqual(fill.crop, { sx: 500, sy: 0, sw: 1000, sh: 1000 });
+  const inside = F.resizePlan(2000, 1000, { mode: 'pixels', width: 1080, height: 1080, fit: 'keep-shape' });
+  assert.deepEqual([inside.width, inside.height], [1080, 540]);
+  assert.equal(F.SOCIAL_SIZES.length, 8);
+  assert.deepEqual(F.splitPageGroups(5, { mode: 'each-page' }), [[0], [1], [2], [3], [4]]);
+  assert.deepEqual(F.splitPageGroups(5, { mode: 'every-n', every: 2 }), [[0, 1], [2, 3], [4]]);
+  assert.deepEqual(F.splitPageGroups(5, { mode: 'halves' }), [[0, 1, 2], [3, 4]]);
+  assert.deepEqual(F.splitPageGroups(5, { mode: 'odd' }), [[0, 2, 4]]);
+  assert.deepEqual(F.splitPageGroups(5, { mode: 'even' }), [[1, 3]]);
+  assert.throws(() => F.splitPageGroups(1, { mode: 'halves' }), /only one page/);
+  assert.throws(() => F.resizePlan(100, 100, { mode: 'percent', percent: 0 }), /between 1 and 400/);
+  // Sign every page and landscape image PDF keep page counts and sizes sane.
+  const doc = await makePdf(3);
+  const signedAll = await P.signPdf(doc, { text: 'Ahmed', allPages: true });
+  assert.equal(await P.pdfPageCount(signedAll), 3);
+});
+
 await checkAsync('exact KB search lands under target with best quality', async () => {
   // Fake encoder: size grows with quality and scale, like a real JPEG encoder.
   const encode = async (quality, scale) => ({ size: Math.round(400000 * quality * scale * scale), quality, scale });
@@ -162,7 +238,7 @@ await checkAsync('file helpers: sizes, names, dimensions, photo presets', async 
   assert.equal(F.formatBytes(512), '512 B');
   assert.equal(F.formatBytes(1536), '1.5 KB');
   assert.equal(F.formatBytes(2 * 1024 * 1024), '2.00 MB');
-  assert.equal(F.downloadName('My Photo (1).JPG', '100kb', 'jpg'), 'My Photo 1-100kb.jpg');
+  assert.equal(F.downloadName('My Photo (1).JPG', '100kb', 'jpg'), 'My Photo (1)-100kb.jpg');
   assert.deepEqual(F.fitDimensions(2000, 1000, 500, 500), { width: 500, height: 250, scale: 0.25 });
   assert.equal(F.photoPreset('passport-35x45').width, 413);
   assert.equal(F.PHOTO_PRESETS.length, 5);
@@ -278,6 +354,44 @@ check('csv and json convert both ways with quoting', () => {
   throws(() => M.csvToJson('a,b\n1'), /Row 2/);
   throws(() => M.jsonToCsv('{"a":1}'), /array of objects/);
 });
+check('json to csv neutralises spreadsheet formulas in text cells and headers', () => {
+  const csv = M.jsonToCsv(JSON.stringify([{
+    name: '=2+5', note: '+SUM(A1:A9)', handle: '@ahmed_here0', spaced: '  =HYPERLINK("x")',
+    tabbed: '\t-cmd', neg: -5, negText: '-5', plain: 'Ali',
+  }]));
+  const [header, row] = csv.split('\n');
+  assert.equal(header, 'name,note,handle,spaced,tabbed,neg,negText,plain');
+  assert.ok(row.startsWith("'=2+5,'+SUM(A1:A9),'@ahmed_here0,"), row);
+  assert.ok(row.includes(`"'  =HYPERLINK(""x"")"`), row);
+  assert.ok(row.includes("'\t-cmd"), row);
+  // JSON numbers and plain numeric strings stay numeric, plain text is untouched.
+  assert.ok(row.endsWith(',-5,-5,Ali'), row);
+  // A formula-looking header name is marked as text too.
+  assert.equal(M.jsonToCsv('[{"=evil":"x"}]'), "'=evil\nx");
+  // Array values joined into one cell are text, so they are covered as well.
+  assert.equal(M.jsonToCsv('[{"tags":["=2+5","ok"]}]'), "tags\n'=2+5; ok");
+});
+check('json to csv keeps prototype-named columns and refuses flatten collisions', () => {
+  // A column named like an Object.prototype member, missing from a row,
+  // is an empty cell there, never the inherited function written as text.
+  assert.equal(M.jsonToCsv('[{"a":1},{"toString":2}]'), 'a,toString\n1,\n,2');
+  assert.equal(M.jsonToCsv('[{"a":1},{"constructor":2,"hasOwnProperty":3}]'),
+    'a,constructor,hasOwnProperty\n1,,\n,2,3');
+  // __proto__ stays a real column with its value, in both modes.
+  assert.equal(M.jsonToCsv('[{"__proto__":123,"a":1},{"a":2}]'), '__proto__,a\n123,1\n,2');
+  assert.equal(M.jsonToCsv('[{"__proto__":{"x":1},"a":1}]'), '__proto__,a\n"{""x"":1}",1');
+  assert.equal(M.jsonToCsv('[{"__proto__":{"x":1},"a":1}]', { flatten: true }), '__proto__.x,a\n1,1');
+  // Flattening must not silently overwrite: a dotted key and a nested
+  // object can land on the same column, in either order and at depth.
+  throws(() => M.jsonToCsv('[{"a":{"b":1},"a.b":2}]', { flatten: true }), /"a\.b" column/);
+  throws(() => M.jsonToCsv('[{"a.b":2,"a":{"b":1}}]', { flatten: true }), /"a\.b" column/);
+  throws(() => M.jsonToCsv('[{"a.b":{"c":1},"a":{"b.c":2}}]', { flatten: true }), /"a\.b\.c" column/);
+  // Without flatten the same data converts losslessly, and an empty
+  // nested object keeps its column instead of vanishing when flattened.
+  assert.equal(M.jsonToCsv('[{"a":{"b":1},"a.b":2}]'), 'a,a.b\n"{""b"":1}",2');
+  assert.equal(M.jsonToCsv('[{"a":{},"b":1}]', { flatten: true }), 'a,b\n{},1');
+  assert.equal(M.jsonToCsv('[{"a":{"b":{}}}]', { flatten: true }), 'a.b\n{}');
+});
 check('jwt decoder reads header payload and expiry', () => {
   const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
   const token = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: '123', exp: 4102444800 })}.signature`;
@@ -300,6 +414,9 @@ check('markdown preview escapes raw html', () => {
   assert.match(html, /<h2>Title<\/h2>/);
   assert.doesNotMatch(html, /<script>/);
   assert.match(html, /<strong>bold<\/strong>/);
+  const remote = '![cat](https://tracker.example/cat.png)';
+  assert.match(M.markdownToHtml(remote), /<img src="https:\/\/tracker\.example\/cat\.png"/);
+  assert.doesNotMatch(M.markdownToHtml(remote, { blockRemoteImages: true }), /<img|tracker\.example/);
 });
 check('cron explainer validates and schedules', () => {
   const r = M.explainCron('30 9 * * 1-5', new Date('2027-01-01T00:00:00'));
@@ -489,6 +606,24 @@ check('page number labels, crop margins, metadata cleaning', () => {
   assert.deepEqual(meta.keywords, ['a', 'b', 'c']);
 });
 
+check('svg size keeps the viewBox aspect ratio with one absolute dimension', () => {
+  // One absolute dimension plus a percentage/missing one must scale by the
+  // viewBox ratio, not mix pixels with viewBox units (200 x 48, ratio 0.24).
+  assert.deepEqual(W.parseSvgSize('<svg width="200" height="100%" viewBox="0 0 24 48"></svg>'),
+    { width: 200, height: 400, ratio: 2 });
+  assert.deepEqual(W.parseSvgSize('<svg width="100%" height="100" viewBox="0 0 24 48"></svg>'),
+    { width: 50, height: 100, ratio: 2 });
+  assert.deepEqual(W.parseSvgSize('<svg width="200" viewBox="0 0 24 48"></svg>'),
+    { width: 200, height: 400, ratio: 2 });
+  // Both absolute dimensions still win, and a bare viewBox still works.
+  assert.deepEqual(W.parseSvgSize('<svg width="200" height="50" viewBox="0 0 24 48"></svg>'),
+    { width: 200, height: 50, ratio: 0.25 });
+  assert.deepEqual(W.parseSvgSize('<svg viewBox="0 0 24 48"></svg>'),
+    { width: 24, height: 48, ratio: 2 });
+  assert.deepEqual(W.parseSvgSize('<svg width="100%" height="100%"></svg>'),
+    { width: 0, height: 0, ratio: 1 });
+});
+
 check('pdf text items group into ordered lines', () => {
   const items = [
     { str: 'world', transform: [1, 0, 0, 1, 80, 700] },
@@ -625,11 +760,48 @@ check('sql formatter clauses and strings', () => {
   const formatted = V.formatSql("select id, name from users where city = 'Lahore City' and age > 18 order by name limit 10");
   assert.match(formatted, /^SELECT\n  id,\n  name\nFROM users\nWHERE city = 'Lahore City'\n  AND age > 18\nORDER BY name\nLIMIT 10$/);
 });
+check('sql formatter line comments do not swallow following code', () => {
+  // Regression: the code after a -- comment used to be pulled onto the
+  // comment line, so formatting silently commented it out of the query.
+  assert.equal(V.formatSql('SELECT -- pick name\nname, age FROM users WHERE age > 18'),
+    'SELECT -- pick name\n  name, age\nFROM users\nWHERE age > 18');
+  assert.equal(V.formatSql('SELECT name, -- age next\nage FROM users'),
+    'SELECT\n  name,\n  -- age next\n  age\nFROM users');
+  assert.equal(V.formatSql('SELECT name FROM -- main table\nusers WHERE age > 18'),
+    'SELECT name\nFROM -- main table\n  users\nWHERE age > 18');
+  assert.equal(V.formatSql("SELECT name FROM users WHERE age > 18 -- adults only\nAND city = 'Lahore'"),
+    "SELECT name\nFROM users\nWHERE age > 18 -- adults only\n  AND city = 'Lahore'");
+  assert.equal(V.formatSql('-- heading\nSELECT name FROM users'),
+    '-- heading\nSELECT name\nFROM users');
+  assert.equal(V.formatSql('select -- pick\nname from users', { keywordCase: 'lower' }),
+    'select -- pick\n  name\nfrom users');
+  // A -- inside a string is data, not a comment.
+  assert.equal(V.formatSql("SELECT '-- not a comment' AS label, name FROM users"),
+    "SELECT\n  '-- not a comment' AS label,\n  name\nFROM users");
+});
 check('xml formatter indents and catches mismatches', () => {
   assert.equal(V.formatXml('<root><item id="1">Hi</item><empty/></root>'),
     '<root>\n  <item id="1">Hi</item>\n  <empty/>\n</root>');
   throws(() => V.formatXml('<root><item></root>'), /Tag mismatch/);
   throws(() => V.formatXml('<root>'), /Unclosed tag/);
+});
+check('xml formatter keeps a DOCTYPE internal subset whole', () => {
+  // Regression: the DOCTYPE token used to end at the first declaration's
+  // >, so valid XML with an internal subset was rejected as invalid in
+  // both format and minify modes. Quoted > and ] inside the subset, and
+  // a subset comment holding ], must not end it early either.
+  const doctype = '<!DOCTYPE greeting [ <!ENTITY name "Free > Fix">'
+    + ' <!-- a ] in a comment --> <!ELEMENT greeting (#PCDATA)> ]>';
+  const xml = `${doctype}<greeting>Hello &name;</greeting>`;
+  assert.equal(V.formatXml(xml), `${doctype}\n<greeting>Hello &name;</greeting>`);
+  assert.equal(V.formatXml(xml, { minify: true }), xml);
+  assert.equal(
+    V.formatXml("<!DOCTYPE root [ <!ENTITY x 'a ] b'> ]><root>&x;</root>", { minify: true }),
+    "<!DOCTYPE root [ <!ENTITY x 'a ] b'> ]><root>&x;</root>");
+  assert.equal(V.formatXml('<!DOCTYPE root><root><a>1</a></root>'),
+    '<!DOCTYPE root>\n<root>\n  <a>1</a>\n</root>');
+  // An unterminated subset is reported, not silently dropped.
+  throws(() => V.formatXml('<!DOCTYPE root [ <!ENTITY x "y"><root/>'), /valid XML/);
 });
 check('yaml to json maps, lists and nesting', () => {
   const json = JSON.parse(V.yamlToJson('name: FreeFixBox\nfree: true\nprice: 0\ntools:\n  - pdf\n  - image\nowner:\n  name: Ahmed\n  city: Hyderabad\ntags: [a, b]'));
@@ -640,6 +812,42 @@ check('yaml to json maps, lists and nesting', () => {
   assert.equal(users.users[1].name, 'Sara'); assert.equal(users.users[0].age, 24);
   throws(() => V.yamlToJson('a:\n\tb: 1'), /tab/);
   throws(() => V.yamlToJson('a: &anchor 1'), /anchors/);
+});
+check('yaml to json keeps quoted # and drops real comments', () => {
+  // A # inside quotes is part of the value; cutting there used to corrupt
+  // title: "a # b" into the string '"a'. List items kept their comments.
+  const json = JSON.parse(V.yamlToJson(
+    'title: "a # b" # real comment\nsingle: \'x # y\'\nnote: plain # comment\n'
+    + 'url: https://example.com/page#section\ntags: ["a # b", c] # comment\n'
+    + 'items:\n  - plain # comment\n  - "quoted # hash" # comment'));
+  assert.equal(json.title, 'a # b');
+  assert.equal(json.single, 'x # y');
+  assert.equal(json.note, 'plain');
+  assert.equal(json.url, 'https://example.com/page#section');
+  assert.deepEqual(json.tags, ['a # b', 'c']);
+  assert.deepEqual(json.items, ['plain', 'quoted # hash']);
+  assert.equal(JSON.parse(V.yamlToJson("a: it's fine # comment")).a, "it's fine");
+  assert.equal(JSON.parse(V.yamlToJson('a: # only a comment')).a, null);
+});
+check('yaml to json reports duplicate keys instead of dropping values', () => {
+  // A repeated key used to keep only the last value with no warning, so
+  // a config typo converted silently. Every mapping form must report it,
+  // including quoted spellings of the same key.
+  throws(() => V.yamlToJson('name: first\nname: second'), /Duplicate key "name"/);
+  throws(() => V.yamlToJson('server:\n  port: 80\n  port: 443'), /Duplicate key "port"/);
+  throws(() => V.yamlToJson('opts: {debug: true, debug: false}'), /Duplicate key "debug"/);
+  throws(() => V.yamlToJson('opts: {debug: true, "debug": false}'), /Duplicate key "debug"/);
+  throws(() => V.yamlToJson('"name": first\nname: second'), /Duplicate key "name"/);
+  throws(() => V.yamlToJson('users:\n  - name: Ahmed\n    name: Sara'), /Duplicate key "name"/);
+  throws(() => V.yamlToJson('notes: |\n  one\nnotes: two'), /Duplicate key "notes"/);
+  // The same key in different mappings is normal YAML and still converts.
+  const nested = JSON.parse(V.yamlToJson('a: 1\nb:\n  a: 2\nusers:\n  - name: Ahmed\n  - name: Sara'));
+  assert.equal(nested.a, 1); assert.equal(nested.b.a, 2);
+  assert.equal(nested.users[1].name, 'Sara');
+  // A quoted flow key is the key itself, not a key with quotes in it, and
+  // a __proto__ key stays in the output instead of vanishing.
+  assert.equal(JSON.parse(V.yamlToJson('opts: {"debug": true}')).opts.debug, true);
+  assert.match(V.yamlToJson('__proto__:\n  polluted: yes\nname: x'), /"__proto__"/);
 });
 check('attendance calculator both directions', () => {
   const behind = V.attendance({ attended: 60, total: 90, target: 75 });
@@ -659,6 +867,15 @@ check('citation generator APA and MLA', () => {
   assert.equal(book.mla, 'Memon, Ahmed, and Sara Khan. Tools for everyone. Example Press, 2024.');
   const site = V.citation({ type: 'website', authors: 'Ahmed Memon', title: 'Free tools guide', publisher: 'FreeFixBox', url: 'https://example.com/guide' });
   assert.match(site.apa, /\(n\.d\.\)/); assert.match(site.mla, /example\.com/);
+  // Terminal punctuation is never doubled: "et al." already ends with a
+  // full stop, and titles or site names may arrive ending in ".", "?" or "!".
+  const three = V.citation({ type: 'book', authors: 'Ahmed Memon; Sara Khan; Ali Raza', title: 'Tools for everyone', year: '2024', publisher: 'Example Press' });
+  assert.equal(three.mla, 'Memon, Ahmed, et al. Tools for everyone. Example Press, 2024.');
+  const dotted = V.citation({ type: 'journal', authors: 'Ahmed Memon; Sara Khan; Ali Raza', title: 'A study of tools.', year: '2024', journal: 'Journal of Tools', volume: '3', pages: '1-9' });
+  assert.equal(dotted.mla, 'Memon, Ahmed, et al. "A study of tools." Journal of Tools, vol. 3, 2024, pp. 1-9.');
+  const question = V.citation({ type: 'website', authors: 'Ahmed Memon', title: 'What is this?', publisher: 'Example Inc.', url: 'https://example.com/guide' });
+  assert.equal(question.apa, 'Memon, A. (n.d.). What is this? Example Inc. https://example.com/guide');
+  assert.equal(question.mla, 'Memon, Ahmed. "What is this?" Example Inc., https://example.com/guide.');
   throws(() => V.citation({ type: 'book', authors: 'Ahmed Memon', title: 'X', year: '2024' }), /publisher/);
 });
 check('time zone converter with offsets', () => {
@@ -669,11 +886,60 @@ check('time zone converter with offsets', () => {
   assert.equal(summer.diffHours, -4); // British Summer Time
   throws(() => V.convertTimeZone({ dateTime: '2027-01-01T16:00', fromZone: 'Nowhere/Place', toZone: 'UTC' }), /not a recognised/);
 });
+check('time zone fall-back hour uses the first occurrence in every zone', () => {
+  // Regression: refining a single guessed offset landed on the second
+  // occurrence east of UTC (Sydney 02:30 came out as 16:30Z, UTC+10)
+  // while the warning claimed the first. The first occurrence is the
+  // daylight-saving one, so the offset shown must be the DST offset.
+  const first = (dateTime, fromZone) => V.convertTimeZone({ dateTime, fromZone, toZone: 'UTC' });
+  const sydney = first('2026-04-05T02:30', 'Australia/Sydney');
+  assert.equal(sydney.iso, '2026-04-04T15:30:00.000Z'); assert.equal(sydney.fromOffset, 'UTC+11:00');
+  assert.match(sydney.warning, /first occurrence/);
+  assert.equal(first('2026-04-05T02:30', 'Pacific/Auckland').iso, '2026-04-04T13:30:00.000Z');
+  assert.equal(first('2026-04-05T03:00', 'Pacific/Chatham').iso, '2026-04-04T13:15:00.000Z');
+  // Lord Howe shifts by only 30 minutes, so the repeat is 30 minutes wide.
+  assert.equal(first('2026-04-05T01:45', 'Australia/Lord_Howe').iso, '2026-04-04T14:45:00.000Z');
+  assert.equal(first('2026-10-25T01:30', 'Europe/London').iso, '2026-10-25T00:30:00.000Z');
+  assert.equal(first('2026-11-01T01:30', 'America/New_York').iso, '2026-11-01T05:30:00.000Z');
+  // Just after the repeat the time is unambiguous again: no warning,
+  // standard offset.
+  const after = first('2026-04-05T03:30', 'Australia/Sydney');
+  assert.equal(after.iso, '2026-04-04T17:30:00.000Z'); assert.equal(after.fromOffset, 'UTC+10:00');
+  assert.equal(after.warning, '');
+  // Spring-forward gaps still do not exist, east of UTC included.
+  throws(() => first('2026-10-04T02:30', 'Australia/Sydney'), /does not exist/);
+  throws(() => first('2026-10-04T02:15', 'Australia/Lord_Howe'), /does not exist/);
+  throws(() => first('2026-03-29T01:30', 'Europe/London'), /does not exist/);
+});
 check('number base converter including big numbers', () => {
   assert.deepEqual(V.numberBase('ff', 16), { binary: '11111111', octal: '377', decimal: '255', hex: 'FF' });
   assert.equal(V.numberBase('1010', 2).decimal, '10');
   assert.equal(V.numberBase('18446744073709551616', 10).hex, '10000000000000000');
   throws(() => V.numberBase('12', 2), /not a valid digit/);
+});
+check('number base fractions round at 12 digits instead of truncating', () => {
+  // Regression: the fraction went through a float and was cut off at 12
+  // digits, while the tool promises rounding. 0.1 in binary truncated to
+  // 0.000110011001; rounded to 12 digits it is 0.000110011010 (the final
+  // zero is trimmed). Hex likewise ends 99A, not 999.
+  assert.deepEqual(V.numberBase('0.1', 10), {
+    binary: '0.00011001101', octal: '0.063146314632', decimal: '0.1', hex: '0.19999999999A',
+  });
+  // The 13th decimal digit rounds the 12th up.
+  assert.equal(V.numberBase('0.1234567890129', 10).decimal, '0.123456789013');
+  // Rounding can carry into the whole part, grouping included.
+  assert.equal(V.numberBase('0.9999999999999', 10).decimal, '1');
+  assert.equal(V.numberBase('0.9999999999999', 10).binary, '1');
+  assert.equal(V.numberBase('-0.9999999999999', 10).decimal, '-1');
+  assert.equal(V.numberBase('1234567.9999999999999', 10, { group: true }).decimal, '1,234,568');
+  // Exact fractions stay exact, and a value that rounds to zero in a
+  // coarser base is plain 0 there, never negative zero, while a finer
+  // base still shows the real digits.
+  assert.equal(V.numberBase('FF.8', 16).decimal, '255.5');
+  assert.deepEqual(V.numberBase('-0.0000000000001', 10), {
+    binary: '0', octal: '0', decimal: '0', hex: '-0.00000000001C',
+  });
+  assert.equal(V.numberBase('-0', 10).decimal, '0');
 });
 check('document scanner pixel enhance modes', () => {
   const px = new Uint8ClampedArray([10, 20, 30, 255, 240, 240, 240, 255]);
@@ -708,10 +974,80 @@ check('css and js minifiers keep strings', () => {
   assert.equal(V.minifyJs('// hi\nconst x = 1 + 2; console.log("a // b", x);').js,
     'const x=1+2;console.log("a // b",x);');
 });
+check('QA regression: CSS minifier preserves meaning', () => {
+  // A space before a pseudo-class is a descendant combinator, not padding.
+  assert.equal(V.minifyCss('.card :hover { color: red; }').css, '.card :hover{color:red}');
+  assert.equal(V.minifyCss('div ::before { content: "x"; } a :not(.x) { top: 0; }').css,
+    'div ::before{content:"x"}a :not(.x){top:0}');
+  assert.equal(V.minifyCss('.card > :first-child { color: red; } .a + :hover { top: 0; }').css,
+    '.card>:first-child{color:red}.a+:hover{top:0}');
+  assert.equal(V.minifyCss('.a :is(.b, .c) :hover { color: red; }').css, '.a :is(.b,.c) :hover{color:red}');
+  // A quote inside a comment must not swallow the rules after it, and a
+  // dropped comment still separates the tokens around it.
+  assert.equal(V.minifyCss('/* " */ .a { color: red; } /* " */ .b { color: blue; }').css,
+    '.a{color:red}.b{color:blue}');
+  assert.equal(V.minifyCss("/* don't */ .a { color: red; }").css, '.a{color:red}');
+  assert.equal(V.minifyCss('div/**/span { color: red; }').css, 'div span{color:red}');
+  assert.equal(V.minifyCss('.a{color:red}/*! licence */.b{color:blue}').css,
+    '.a{color:red}/*! licence */.b{color:blue}');
+  // Strings and unquoted data URIs are verbatim, including ; } and :.
+  assert.equal(V.minifyCss('.a { content: ";}"; background: url(data:image/png;base64,iVBORw0KGgo=); }').css,
+    '.a{content:";}";background:url(data:image/png;base64,iVBORw0KGgo=)}');
+  assert.equal(V.minifyCss('.a { background: url( "a b.png" ); }').css, '.a{background:url("a b.png")}');
+  // Math functions keep the spaces CSS requires around + and -.
+  assert.equal(V.minifyCss('.a { width: round(100% + 10px, 5px); height: hypot(3px + 4px, 5px); }').css,
+    '.a{width:round(100% + 10px,5px);height:hypot(3px + 4px,5px)}');
+  assert.equal(V.minifyCss('.a { width: calc(var(--w, 1px + 2px) + 3px); }').css,
+    '.a{width:calc(var(--w,1px + 2px) + 3px)}');
+  // Custom property values are token streams: internal spaces, the
+  // space-only toggle value and value types all survive.
+  assert.equal(V.minifyCss(':root { --toggle: ; --gap: 1rem + 2vw; --y: 0s; }').css,
+    ':root{--toggle: ;--gap:1rem + 2vw;--y:0s}');
+  assert.equal(V.minifyCss('.a { --a: 0px; width: var(--a); }').css, '.a{--a:0px;width:var(--a)}');
+  // 0px becomes 0 only where a bare 0 means the same thing.
+  assert.equal(V.minifyCss('.a { margin: 0px 0em; transition-duration: 0s; flex: 0px; top: 0%; }').css,
+    '.a{margin:0 0;transition-duration:0s;flex:0px;top:0%}');
+  // Media/container queries, attribute operators and !important.
+  assert.equal(V.minifyCss('@media screen and (width >= 600px) { .a { display: none; } }').css,
+    '@media screen and (width>=600px){.a{display:none}}');
+  assert.equal(V.minifyCss('@container sidebar (min-width: 400px) { .a { color: red; } }').css,
+    '@container sidebar (min-width:400px){.a{color:red}}');
+  assert.equal(V.minifyCss('input[type = "text" i] { color: red ! important; }').css,
+    'input[type="text" i]{color:red!important}');
+  throws(() => V.minifyCss('.a { content: "abc; }'), /string is never closed/);
+  throws(() => V.minifyCss('.a { background: url(x.png; }'), /url\(\.\.\.\) is never closed/);
+});
+check('QA regression: CSS beautifier preserves meaning', () => {
+  assert.equal(DV.beautifyCss('.card :hover{color:red}'), '.card :hover {\n  color: red;\n}');
+  assert.equal(DV.beautifyCss('div ::before{content:"x"}'), 'div ::before {\n  content: "x";\n}');
+  assert.equal(DV.beautifyCss(':not(.a :hover){color:red}'), ':not(.a :hover) {\n  color: red;\n}');
+  // A data URI semicolon is not a declaration separator.
+  assert.equal(DV.beautifyCss('.a{background:url(data:image/png;base64,iVBORw0KGgo=);color:red}'),
+    '.a {\n  background: url(data:image/png;base64,iVBORw0KGgo=);\n  color: red;\n}');
+  // A comment inside a declaration must not drop its semicolon.
+  assert.equal(DV.beautifyCss('.a{color:red/* note */;margin:0}'),
+    '.a {\n  color: red /* note */;\n  margin: 0;\n}');
+  assert.equal(DV.beautifyCss(':root{--toggle: ;}'), ':root {\n  --toggle: ;\n}');
+  assert.equal(DV.beautifyCss('input[type="text"]{color:red!important}'),
+    'input[type="text"] {\n  color: red !important;\n}');
+  assert.equal(DV.beautifyCss('@import url("theme.css") screen and (min-width:400px);'),
+    '@import url("theme.css") screen and (min-width: 400px);');
+  throws(() => DV.beautifyCss('.a{content:"abc}'), /string is never closed/);
+  throws(() => DV.beautifyCss('.a{background:url(x.png}'), /url\(\.\.\.\) is never closed/);
+});
 check('sitemap and htaccess generators', () => {
   const map = V.sitemapXml({ baseUrl: 'freefixbox.com', paths: '/tools/\n/about/?a=1&b=2' });
   assert.equal(map.count, 3); assert.match(map.xml, /https:\/\/freefixbox\.com\/tools\//);
   assert.match(map.xml, /a=1&amp;b=2/);
+  // A site in a subfolder keeps that subfolder: home and relative paths
+  // resolve under /blog/, a leading slash still means the domain root,
+  // and the home page is not duplicated by an explicit /blog/ path.
+  const sub = V.sitemapXml({ baseUrl: 'https://example.com/blog/', paths: 'contact/\n/blog/\n/about/' });
+  assert.equal(sub.count, 3);
+  assert.match(sub.xml, /<loc>https:\/\/example\.com\/blog\/<\/loc>/);
+  assert.match(sub.xml, /<loc>https:\/\/example\.com\/blog\/contact\/<\/loc>/);
+  assert.match(sub.xml, /<loc>https:\/\/example\.com\/about\/<\/loc>/);
+  assert.equal((sub.xml.match(/example\.com\/blog\/<\/loc>/g) || []).length, 1);
   const ht = V.htaccessFile({ wwwMode: 'www' });
   assert.match(ht, /RewriteCond %\{HTTPS\} off/); assert.match(ht, /www\.%\{HTTP_HOST\}/);
   assert.match(ht, /Options -Indexes/);
@@ -793,6 +1129,18 @@ check('audit regression fixes', () => {
   assert.equal(V.minifyJs('let c = a + +b;').js, 'let c=a+ +b;');
   assert.equal(V.minifyJs('const r = /a + b/;').js, 'const r=/a + b/;');
   assert.match(V.minifyJs('function f() { return\n42; }').js, /return\n42/);
+  // Semicolon and debugger removal must not rewrite literal contents or a
+  // property named debugger, and must keep an empty if body parseable.
+  assert.equal(V.minifyJs('const s = "a;}b"; const r = /;}/;').js,
+    'const s="a;}b";const r=/;}/;');
+  assert.equal(V.minifyJs('const t = ";debugger;"; debugger; run();', { removeDebugger: true }).js,
+    'const t=";debugger;";;run();');
+  assert.equal(V.minifyJs('const o = { debugger: 1, run() { debugger; return o.debugger; } };',
+    { removeDebugger: true }).js,
+  'const o={debugger:1,run(){;return o.debugger}};');
+  assert.equal(V.minifyJs('function f() { if (x); }').js, 'function f(){if(x);}');
+  assert.equal(V.minifyJs('function f() { if (x) debugger; else run(); }',
+    { removeDebugger: true }).js, 'function f(){if(x);else run();}');
   const bwLow = V.scanEnhancePixels(new Uint8ClampedArray([150, 150, 150, 255]), 1, 1, { mode: 'bw', contrast: 0, threshold: 170 });
   const bwHigh = V.scanEnhancePixels(new Uint8ClampedArray([150, 150, 150, 255]), 1, 1, { mode: 'bw', contrast: 100, threshold: 170 });
   assert.notEqual(bwLow[0], bwHigh[0]);
@@ -811,6 +1159,617 @@ await checkAsync('audit regression pdf crop origin and urdu text', async () => {
   await assert.rejects(() => P.addPdfWatermark(doc, { text: 'مسودہ' }), /cannot draw/);
 });
 
+
+check('multipurpose text batch', () => {
+  assert.equal(L.convertCase('helloWorld example-test','constant'),'HELLO_WORLD_EXAMPLE_TEST');
+  assert.equal(L.slugify('The Quick Brown Fox Jumps',{removeStopWords:true,maxLength:15}),'quick-brown');
+  assert.deepEqual(L.makeSlugs('Hello World\nHello World',{numberDuplicates:true}),['hello-world','hello-world-2']);
+  assert.equal(L.textTarget('one two three',{target:5}).remaining,2);
+  assert.equal(L.keywordFrequency('the cat and the dog cat bird cat')[0].word,'cat');
+  assert.equal(L.generateLorem({mode:'words',count:5,seed:1}).replace(/\.$/,'').split(' ').length,5);
+});
+check('multipurpose creator batch', () => {
+  assert.deepEqual(CR.randomGradient(7),CR.randomGradient(7));
+  assert.equal(CR.harmonyPalette('#2563eb','triadic',7).length,7);
+  assert.match(CR.buildUtm({url:'https://example.com/?a=1',source:'instagram',medium:'bio',campaign:'launch'}).url,/a=1/);
+  assert.ok(CR.searchEmojisV2('cricket').length>0);
+});
+check('multipurpose developer batch', () => {
+  assert.equal(DV.formatDigest(DV.md5Bytes(new TextEncoder().encode('abc'))),'900150983cd24fb0d6963f7d28e17f72');
+  assert.equal(DV.formatDigest(DV.crc32Bytes(new TextEncoder().encode('123456789'))),'cbf43926');
+  assert.equal(DV.processJson('{"b":1,"a":2}',{mode:'minify',sortKeys:true}).output,'{"a":2,"b":1}');
+  assert.ok(DV.explainCronDev('0 0 29 2 *').next[0].includes('2028'));
+});
+check('multipurpose calculator batch', () => {
+  assert.equal(CA.gstCalc(118,18,'inclusive').base,100);
+  assert.equal(CA.discountCalc({price:1000,discounts:[20,10],taxRate:18}).final,849.6);
+  assert.equal(Math.round(CA.emiCalc({principal:100000,annualRate:12,months:12}).monthly*100)/100,8884.88);
+  assert.equal(CA.attendanceCalc({attended:33,total:40,target:75}).canMiss,4);
+});
+
+check('new tools zakat barcode invoice', () => {
+  const z = NT.zakatCalc({ cash: 1000000, silverPricePerGram: 300 });
+  assert.equal(z.nisab, 183708); assert.equal(z.zakat, 25000); assert.equal(z.due, true);
+  assert.equal(NT.zakatCalc({ cash: 1000, silverPricePerGram: 300 }).zakat, 0);
+  assert.equal(NT.barcodeEncode('590123412345', 'ean13').digits, '5901234123457');
+  assert.equal(NT.barcodeEncode('03600029145', 'upca').digits, '036000291452');
+  assert.equal(NT.barcodeEncode('9638507', 'ean8').digits, '96385074');
+  assert.equal(NT.barcodeEncode('5901234123457', 'ean13').modules, 95);
+  throws(() => NT.barcodeEncode('5901234123450', 'ean13'), /last digit should be 7/);
+  const inv = NT.invoiceTotals([{ description: 'Website', qty: 1, rate: 50000 }, { description: 'Hosting', qty: 2, rate: 5000 }], { discountPercent: 10, taxPercent: 18, amountPaid: 20000 });
+  assert.equal(inv.subtotal, 60000); assert.equal(inv.total, 63720); assert.equal(inv.balance, 43720);
+  // Invoice PDF pagination: long invoices must flow onto further pages
+  // instead of running off page one and silently losing items, and the
+  // totals block must stay above the bottom margin on the last page.
+  assert.deepEqual(NT.invoicePdfPlan(1, 2).pages, [1]);
+  assert.deepEqual(NT.invoicePdfPlan(30, 2).pages, [15, 15]);
+  assert.deepEqual(NT.invoicePdfPlan(31, 2).pages, [30, 1]);
+  assert.deepEqual(NT.invoicePdfPlan(100, 7).pages, [30, 33, 33, 4]);
+  const g = NT.INVOICE_PDF_GEOMETRY;
+  for (let rows = 1; rows <= 200; rows += 1) {
+    for (let lines = 2; lines <= 7; lines += 1) {
+      const plan = NT.invoicePdfPlan(rows, lines);
+      assert.equal(plan.pages.reduce((a, b) => a + b, 0), rows);
+      assert.equal(plan.totalsPage, plan.pages.length - 1);
+      plan.pages.forEach((count, i) => {
+        const startY = i === 0 ? g.firstRowY : g.continuationRowY;
+        assert.ok(startY - (count - 1) * g.rowHeight >= g.minRowY);
+      });
+      const lastStartY = plan.pages.length === 1 ? g.firstRowY : g.continuationRowY;
+      const lastRowY = lastStartY - (plan.pages.at(-1) - 1) * g.rowHeight;
+      assert.ok(lastRowY - 30 - (lines - 1) * g.rowHeight - 44 >= g.bottomY);
+    }
+  }
+});
+
+check('qa image student creator modes', () => {
+  // Image geometry and file helpers
+  assert.equal(F.resizePlan(10000, 1, { mode: 'pixels', width: 1, height: 1000, fit: 'fill-crop' }).crop.sw, 1);
+  throws(() => F.resizePlan(100, 100, { mode: 'pixels', width: 50, height: 0.4 }), /height of at least 1/);
+  throws(() => F.resizePlan(100, 100, { mode: 'bogus', width: 50 }), /Choose how to resize/);
+  throws(() => F.fitDimensions(100, 100, -50, 100), /maximum width/);
+  assert.equal(F.formatBytes(5 * 1024 ** 3), '5.00 GB');
+  assert.equal(F.baseName('\u0645\u06cc\u0631\u06cc \u062a\u0635\u0648\u06cc\u0631.png'), '\u0645\u06cc\u0631\u06cc \u062a\u0635\u0648\u06cc\u0631');
+  throws(() => W.passportSheetLayout(3000, 500, 1), /wider than the sheet/);
+  throws(() => W.passportSheetLayout(413, 531, 0), /at least one copy/);
+  throws(() => W.collageLayout(1, 2, 100, 100, 10), /at least two/);
+  assert.equal(W.watermarkPoint(200, 100, 500, 20, 'bottom-right').x, 0);
+  throws(() => W.fitRect(100, 100, 50, 50, 'bogus'), /fills the box/);
+  const white = S.removeSolidBackground(
+    new Uint8ClampedArray([0, 0, 0, 0, 255, 0, 0, 128, 255, 255, 255, 255]),
+    3, 1, { target: { r: 255, g: 255, b: 255 }, output: 'white' });
+  assert.deepEqual([...white.data.slice(0, 4)], [255, 255, 255, 255]);
+  assert.equal(white.data[7], 255);
+  assert.deepEqual([...V.scanEnhancePixels(new Uint8ClampedArray([0, 0, 0, 0]), 1, 1, {})], [255, 255, 255, 255]);
+  throws(() => V.scanEnhancePixels(new Uint8ClampedArray([0, 0, 0, 255]), 1, 1, { mode: 'bogus' }), /scan style/);
+  assert.equal(V.dataUrlInfo('data:image/svg+xml;utf8,<svg></svg>').mime, 'image/svg+xml');
+  assert.equal(V.dataUrlInfo('data:image/png;charset=utf-8;base64,iVBORw0KGgo').base64, 'iVBORw0KGgo=');
+  assert.equal(V.dataUrlInfo('iVBORw0KGgo').size, 8);
+
+  // Student modes
+  throws(() => M.marksSubjects('Math -5/100'), /cannot be negative/);
+  throws(() => M.marksNeeded({ total: 100, targetPercent: 90, obtainedSoFar: 10, remainingTotal: 500 }), /more than the total/);
+  throws(() => M.cgpa([{ gpa: '', credits: '' }, { gpa: '9', credits: '3' }]), /Semester 2/);
+  assert.equal(M.cgpaFromCourses([{ grade: 'D-', credits: 3 }]).cgpa, 0.7);
+  assert.equal(V.gradeCalculator([{ score: 90, weight: '' }], { mode: 'simple' }).percent, 90);
+  throws(() => V.gradeCalculator([{ score: 90, weight: '' }, { score: 50, weight: 1 }]), /no weight/);
+  assert.equal(V.gradeCalculator([{ score: 79.996, weight: 1 }], { target: 80 }).meetsTarget, false);
+  assert.equal(V.citation({ type: 'book', authors: 'Memon, Ahmed', title: 'The Big Book.', year: '2024', publisher: 'Acme.' }).apa,
+    'Memon, A. (2024). The Big Book. Acme.');
+  throws(() => V.citation({ type: 'website', authors: 'Ahmed Memon', title: 'Page', year: 'nope', url: 'example.com' }), /four digit year/);
+
+  // Creator modes
+  assert.ok(CR.generateHashtags('street food', { style: 'camel', count: 12 }).tags.includes('#streetTips'));
+  assert.ok(CR.generateHashtags('AI art', { count: 5 }).tags.includes('#ai'));
+  assert.equal(CR.captionOptions({ topic: '!!' }).length, 3);
+  throws(() => CR.captionOptions({ topic: 'my trip', cta: 'bogus' }), /call to action/);
+  assert.equal(CR.checkSocialSizeV2(500, 500).matches[0].exact, true);
+  assert.equal(CR.checkSocialSizeV2(500, 500).matches[0].name, 'WhatsApp profile photo');
+  assert.ok(CR.usernameStyles('ahmed memon', { separator: 'underscore' }).includes('ahmed_memon_official'));
+  assert.ok(CR.usernameStyles('alexanderthegreatofmacedon12345', { style: 'professional' }).length > 0);
+  assert.equal(CR.qrPayload('email', { email: 'a@b.com' }), 'mailto:a@b.com');
+  assert.equal(CR.qrPayload('location', { lat: '25.396', lng: '68.3578' }), 'geo:25.396,68.3578');
+  throws(() => CR.qrPayload('location', { lat: '91', lng: '0' }), /latitude/);
+  throws(() => CR.qrPayload('wifi', { ssid: 'Home', password: '' }), /Wi-Fi password/);
+  assert.match(CR.qrPayload('vcard', { name: 'A; B', phone: '+92 300 1234567' }), /FN:A\\; B/);
+  throws(() => M.whatsappLink('+92 300 1234567 ext 89'), /extensions/);
+  const bio = M.bioIdeas({ name: `${'A'.repeat(70)}${'\u{1F600}'.repeat(30)}`, role: 'dev', platform: 'tiktok' })[0];
+  assert.ok(!/[\uD800-\uDBFF]$/.test(bio) && ![...bio].some((ch) => ch.length === 1 && ch >= '\uD800' && ch <= '\uDFFF'));
+  assert.equal(NT.invoiceTotals([{ description: 'x', qty: 1, rate: 100 }], { amountPaid: 150 }).overpaid, 50);
+  throws(() => NT.invoiceTotals([{ description: 'x', qty: 0, rate: 100 }]), /Quantity/);
+});
+
+
+
+check('pdf qa modes: ranges, selection, text grouping, exif', () => {
+  // A bare dash used to select the whole document.
+  throws(() => F.parsePageRanges('-', 5), /not a page or range/);
+  assert.deepEqual(F.parsePageRanges('1–3; 5', 6), [0, 1, 2, 4]);
+  assert.deepEqual(F.parsePageRanges('-2', 5), [0, 1]);
+  throws(() => W.pageSelectionIndices(5, 'bogus'), /Choose which pages/);
+  assert.deepEqual(W.pageSelectionIndices(5, 'range', [3, 0, 3]), [3, 0]);
+  throws(() => W.pageSelectionIndices(1, 'even'), /no even pages/);
+  // Real pdf.js geometry: word fragments join without a space, a
+  // superscript stays on its line, the next line stays separate.
+  const items = [
+    { str: 'Hel', width: 20, height: 12, transform: [12, 0, 0, 12, 50, 700] },
+    { str: 'lo', width: 13, height: 12, transform: [12, 0, 0, 12, 70, 700] },
+    { str: 'world', width: 33, height: 12, transform: [12, 0, 0, 12, 90, 700] },
+    { str: 'x', width: 6, height: 12, transform: [12, 0, 0, 12, 50, 650] },
+    { str: '2', width: 4.4, height: 8, transform: [8, 0, 0, 8, 56, 656] },
+    { str: 'next line', width: 50, height: 12, transform: [12, 0, 0, 12, 50, 620] },
+  ];
+  assert.equal(W.groupTextItems(items), 'Hello world\nx2\nnext line');
+  assert.deepEqual(W.cleanMetadata({ keywords: 'Report; final, report' }).keywords, ['Report', 'final']);
+  assert.equal(W.pageNumberLabel('plain', 0, 10, NaN), '1');
+  assert.equal(W.pageNumberLabel('of', 0, 10, 0), '0 of 9');
+  // Synthetic JPEG with EXIF orientation 6 (phone photo stored sideways).
+  const exifJpeg = Uint8Array.from([
+    0xff, 0xd8, 0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00,
+    0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00, 0x01, 0x00,
+    0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xff, 0xd9,
+  ]);
+  assert.equal(F.jpegExifOrientation(exifJpeg), 6);
+  assert.equal(F.jpegExifOrientation(new Uint8Array([1, 2, 3])), 1);
+  throws(() => V.pdfImageToRgba({ width: 4, height: 4, kind: 2, data: new Uint8Array(3) }), /could not be read/);
+});
+
+await checkAsync('pdf qa engine: empty selection, sign, compress, crop rotation', async () => {
+  const doc = await makePdf(3); // 400 x 400 pages
+  // Empty page lists are mistakes, not "every page".
+  await assert.rejects(() => P.deletePdfPages(doc, []), /Type the pages to delete/);
+  await assert.rejects(() => P.deletePdfPages(doc, null), /Type the pages to delete/);
+  await assert.rejects(() => P.rotatePdfPages(doc, { angle: 90, indices: [] }), /at least one page/);
+  await assert.rejects(() => P.addPdfWatermark(doc, { text: 'X', indices: [] }), /at least one page/);
+  await assert.rejects(() => P.cropPdfPages(doc, { margins: { left: 10 }, indices: [] }), /at least one page/);
+  await assert.rejects(() => P.extractPdfPages(doc, null), /at least one page/);
+  // A duplicated index must not rotate the page twice.
+  const rotated = await P.rotatePdfPages(doc, { angle: 90, indices: [0, 0] });
+  assert.equal((await PDFDocument.load(rotated)).getPage(0).getRotation().angle, 90);
+  // Signing every page ignores a stale single-page number; bad ones error cleanly.
+  assert.equal(await P.pdfPageCount(await P.signPdf(doc, { text: 'Ahmed', allPages: true, pageIndex: 99 })), 3);
+  await assert.rejects(() => P.signPdf(doc, { text: 'Ahmed', pageIndex: NaN }), /between 1 and 3/);
+  await assert.rejects(() => P.signPdf(doc, { text: 'Ahmed', pageIndex: 1.5 }), /between 1 and 3/);
+  // NaN options fall back instead of crashing inside pdf-lib.
+  assert.equal(await P.pdfPageCount(await P.addPdfWatermark(doc, { text: 'DRAFT', angle: NaN, fontSize: NaN, opacity: NaN })), 3);
+  assert.equal(await P.pdfPageCount(await P.addPageNumbers(doc, { startAt: NaN, fontSize: -5 })), 3);
+  await assert.rejects(() => P.compressPdfBestEffort(doc, NaN), /bigger than zero/);
+  const once = await P.compressPdfBestEffort(doc, 1024 * 1024);
+  const twice = await P.compressPdfBestEffort(once.bytes, 1024 * 1024);
+  assert.ok(twice.size <= twice.originalSize, 'compress never grows the file');
+  // Crop margins are visual: trimming the top of a 90 degree page trims
+  // the stored left edge, so the crop box moves in x, not y.
+  const sideways = await P.rotatePdfPages(doc, { angle: 90, indices: [0] });
+  const cropped = await P.cropPdfPages(sideways, {
+    margins: { left: 0, right: 0, top: 100, bottom: 0 }, indices: [0],
+  });
+  const box = (await PDFDocument.load(cropped)).getPage(0).getCropBox();
+  assert.equal(Math.round(box.x), 100);
+  assert.equal(Math.round(box.width), 300);
+  assert.equal(Math.round(box.height), 400);
+  // Remove-all metadata also clears creator and producer.
+  const cleared = await P.setPdfMetadata(doc, { title: '', author: '', subject: '', keywords: '' },
+    { clearCreatorProducer: true });
+  const meta = await P.getPdfMetadata(cleared);
+  assert.equal(meta.creator, '');
+  // pdf-lib always stamps its own producer name on save; it carries no
+  // personal data, and the original producer is gone either way.
+  assert.ok(!/FreeFixBox|Test/.test(meta.producer));
+  // Image modes validate their inputs.
+  await assert.rejects(() => P.imagesToPdf([{ bytes: new Uint8Array([1]), type: 'gif' }]), /JPG and PNG/);
+  const png = Uint8Array.from(Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64'));
+  const fitted = await P.imagesToPdf([{ bytes: png, type: 'png' }], { pageSize: 'bogus', margin: NaN, orientation: 'bogus' });
+  assert.equal(await P.pdfPageCount(fitted), 1);
+});
+
+check('QA regression: text tool modes', () => {
+  assert.equal(L.convertCase('a b c d', 'alternating'), 'a B c D');
+  assert.equal(L.convertCase('a b c d', 'alternating-upper'), 'A b C d');
+  assert.deepEqual(L.makeSlugs('Hello\nHello\nHello 2', { numberDuplicates: true }),
+    ['hello', 'hello-2', 'hello-2-2']);
+  assert.deepEqual(L.makeSlugs('Hello 2\nHello\nHello', { numberDuplicates: true }),
+    ['hello-2', 'hello', 'hello-3']);
+  assert.equal(M.sortLines('banana\n10 apples\napple\n2 pears', 'numeric-desc').text,
+    '10 apples\n2 pears\napple\nbanana');
+  assert.equal(M.sortLines('banana\n2027-01-02 x\napple\n2026-01-02 y', 'date-asc').text,
+    '2026-01-02 y\n2027-01-02 x\napple\nbanana');
+  assert.deepEqual(
+    (() => { const r = M.diffLines('', 'x'); return [r.added, r.removed]; })(), [1, 0]);
+  assert.deepEqual(M.extractContacts('Meeting 2027-01-02, call +92 300 1234567').phones,
+    ['+92 300 1234567']);
+  throws(() => M.romanNumeral('2026.9'), /whole number/);
+  assert.match(M.markdownToHtml('# Title\n\nuse snake_case_name and [local](/about)'),
+    /<h2>Title<\/h2>[\s\S]*snake_case_name[\s\S]*href="\/about"/);
+  assert.equal(M.htmlEntities('&eacute; &euro;', 'decode'), 'é €');
+  assert.equal(M.humanFileSize(999999), '1 MB');
+  assert.equal(M.characterStats('hello, world!').longestWord, 'hello');
+  assert.equal(V.keywordDensity('a a a', '', { ngram: 2 }).top[0].percent, 100);
+  assert.match(V.htmlToMarkdown('<p><a href="https://x.com"><strong>bold</strong></a></p>'),
+    /\[\*\*bold\*\*\]\(https:\/\/x\.com\)/);
+  // Nested lists keep their structure and indentation instead of merging
+  // into the parent item, a nested ordered list must not renumber its
+  // parent, and items without </li> (valid HTML) stay separate.
+  assert.equal(
+    V.htmlToMarkdown('<ul><li>one<ul><li>sub1</li><li>sub2<ul><li>deep</li></ul></li></ul></li><li>two</li></ul>'),
+    '- one\n  - sub1\n  - sub2\n    - deep\n- two');
+  assert.equal(
+    V.htmlToMarkdown('<ol><li>a<ol><li>a1</li><li>a2</li></ol></li><li>b</li></ol>'),
+    '1. a\n   1. a1\n   2. a2\n2. b');
+  assert.equal(V.htmlToMarkdown('<ul><li>one<li>two</ul>'), '- one\n- two');
+  assert.equal(
+    V.htmlToMarkdown('<ul><li>mixed<ol start="3"><li>third</li></ol></li></ul>'),
+    '- mixed\n  3. third');
+  // Code blocks keep their indentation, blank lines and spacing exactly:
+  // the prose whitespace cleanup used to flatten Python blocks to one
+  // space of indent and collapse the blank lines inside them.
+  assert.equal(
+    V.htmlToMarkdown('<p>Before</p><pre><code>def f():\n    if x:\n        return  1\n\n\n    return 2</code></pre><p>After  text</p>'),
+    'Before\n\n```\ndef f():\n    if x:\n        return  1\n\n\n    return 2\n```\n\nAfter text');
+  // Entities in code decode once, and a fence inside the code cannot
+  // close the block early.
+  assert.equal(V.htmlToMarkdown('<pre>&amp;lt;tag&amp;gt;</pre>'), '```\n&lt;tag&gt;\n```');
+  assert.equal(V.htmlToMarkdown('<pre>```\ninner\n```</pre>'), '````\n```\ninner\n```\n````');
+  assert.deepEqual(V.splitSpeechChunks('Pi is 3.14 exactly. Done!'),
+    ['Pi is 3.14 exactly.', 'Done!']);
+});
+
+check('QA regression: developer tool modes', () => {
+  assert.equal(DV.base64Text('data:text/plain;base64,SGVsbG8=', { direction: 'decode' }), 'Hello');
+  const enc = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  throws(() => DV.decodeJwtDetailed(`${enc({ alg: 'none' })}.${enc(null)}.`), /not a JSON object/);
+  throws(() => DV.explainCronDev('1,,2 * * * *'), /empty item/);
+  throws(() => DV.explainCronDev('1-2-3 * * * *'), /not valid/);
+  throws(() => DV.explainCronDev('? * * * *'), /not valid for minute/);
+  assert.equal(DV.explainCronDev('0 0 29 2 *', { from: new Date('2027-01-01T00:00:00'), count: 20 }).next.length, 20);
+  assert.match(DV.beautifyCss('a:hover{color:red}:root{--gap:4px}.a{background:url(http://x/y.png)}'),
+    /a:hover \{\n  color: red;\n\}\n:root \{\n  --gap: 4px;\n\}/);
+  assert.match(DV.beautifyCss('@media (max-width:600px){a{color:blue}}'), /\(max-width: 600px\)/);
+  assert.equal(V.minifyCss('.a{width:calc(100% + 10px);margin:calc(min(1rem, 2vw) - 2px)}').css,
+    '.a{width:calc(100% + 10px);margin:calc(min(1rem,2vw) - 2px)}');
+  assert.match(V.formatSql('select a from t inner join u on t.id=u.id'), /INNER JOIN u/);
+  assert.match(V.formatSql('-- select old\nselect id from users'), /^-- select old\nSELECT id\nFROM users$/);
+  assert.equal(V.formatXml('<p>Hello <b>world</b> again</p>', { minify: true }),
+    '<p>Hello <b>world</b> again</p>');
+  assert.match(V.formatXml('<a title="1 > 0"><b>x</b></a>'), /title="1 > 0"/);
+  assert.equal(JSON.parse(V.yamlToJson('url: https://example.com/?a=1&b=2')).url,
+    'https://example.com/?a=1&b=2');
+  throws(() => M.jsonToCsv('[{}]'), /no columns/);
+  assert.match(V.sitemapXml({ baseUrl: 'https://example.com', paths: '/a', priority: '0.85', includeHome: false }).xml,
+    /<priority>0\.85<\/priority>/);
+  throws(() => V.sitemapXml({ baseUrl: 'https://example.com', paths: '/a', lastmod: '2027-02-31' }),
+    /real date/);
+});
+
+check('QA regression: calculator tool modes', () => {
+  const gst = CA.gstCalc(0.05, 18, 'exclusive');
+  assert.equal(Math.round((gst.cgst + gst.sgst) * 100) / 100, gst.tax);
+  assert.equal(CA.ageCalc('0099-01-01', '0100-01-01').years, 1);
+  assert.equal(CA.ageCalc('2000-02-29', '2027-02-28').isBirthday, true);
+  // "Today" is the visitor's local calendar date, not the UTC date: the
+  // local fields of this moment are 2 Jan whatever timezone runs the test,
+  // while its UTC date is 1 Jan east of UTC.
+  assert.equal(CA.localDateIso(new Date(2027, 0, 2, 2, 30)), '2027-01-02');
+  assert.equal(CA.localDateIso(new Date(2027, 11, 31, 23, 59)), '2027-12-31');
+  assert.equal(CA.addSubtractDate('2027-01-01', 100000, 'years', 'add').date, '102027-01-01');
+  assert.equal(L.describeColor('hsl(360, 100%, 50%)').hex, '#ff0000');
+  throws(() => L.describeColor('hsl(999, 200%, 50%)'), /HSL hue/);
+  throws(() => L.describeColor('rgb(1, 2, 3)garbage'), /Enter a colour/);
+  throws(() => V.convertTimeZone({ dateTime: '2027-03-14T02:30', fromZone: 'America/New_York', toZone: 'UTC' }),
+    /does not exist/);
+  assert.match(V.convertTimeZone({ dateTime: '2027-11-07T01:30', fromZone: 'America/New_York', toZone: 'UTC' }).warning,
+    /twice/);
+  throws(() => NT.zakatCalc({ goldGrams: 100, silverPricePerGram: 100 }), /gold price/);
+});
+
+check('accept matching for dropped and pasted files', () => {
+  const img = 'image/jpeg,image/png,image/webp,image/gif,image/bmp,image/avif';
+  assert.equal(F.fileMatchesAccept({ name: 'photo.JPG', type: 'image/jpeg' }, img), true);
+  assert.equal(F.fileMatchesAccept({ name: 'notes.pdf', type: 'application/pdf' }, img), false);
+  // No reported type (common for HEIC/SVG on Windows): extension decides.
+  assert.equal(F.fileMatchesAccept({ name: 'IMG_1.HEIC', type: '' }, '.heic,.heif,image/heic,image/heif'), true);
+  assert.equal(F.fileMatchesAccept({ name: 'logo.svg', type: '' }, 'image/svg+xml,.svg'), true);
+  assert.equal(F.fileMatchesAccept({ name: 'scan.pdf', type: '' }, 'application/pdf,.pdf'), true);
+  // Wildcards, and a reported type is not overridden by a renamed extension.
+  assert.equal(F.fileMatchesAccept({ name: 'x.png', type: 'image/png' }, 'image/*'), true);
+  assert.equal(F.fileMatchesAccept({ name: 'x.png', type: 'application/pdf' }, 'image/*'), false);
+  assert.equal(F.fileMatchesAccept({ name: 'x.txt', type: 'text/plain; charset=utf-8' }, 'text/plain,.txt'), true);
+  assert.equal(F.fileMatchesAccept({ name: 'anything.bin', type: '' }, ''), true);
+  const { accepted, rejected } = F.partitionAcceptedFiles(
+    [{ name: 'a.jpg', type: 'image/jpeg' }, { name: 'b.pdf', type: 'application/pdf' }, { name: 'c.png', type: '' }],
+    img,
+  );
+  assert.deepEqual(accepted.map((f) => f.name), ['a.jpg', 'c.png']);
+  assert.deepEqual(rejected.map((f) => f.name), ['b.pdf']);
+});
+
+check('offline service worker keeps its safety rules', () => {
+  const sw = fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  // Only same-origin GET requests are handled, so tool input and files
+  // (which are never fetched) can never enter the cache.
+  assert.match(sw, /request\.method !== 'GET'/);
+  assert.match(sw, /url\.origin !== self\.location\.origin/);
+  // Heavy engines stay out of the cache to protect storage quota.
+  for (const prefix of ['/ocr/', '/pdfjs/', '/qpdf/']) assert.ok(sw.includes(`'${prefix}'`), prefix);
+  // Unvisited pages offline land on the plain fallback page, and old
+  // cache versions are deleted on activation.
+  assert.ok(sw.includes("'/offline/'"));
+  assert.match(sw, /caches\.delete/);
+  // Registration is production only, so development never sees stale pages.
+  const registration = fs.readFileSync(
+    new URL('../src/components/ServiceWorker.tsx', import.meta.url), 'utf8');
+  assert.match(registration, /NODE_ENV !== 'production'/);
+  assert.match(registration, /register\('\/sw\.js'/);
+});
+
+check('tool failure fallback tells the truth and offers recovery', () => {
+  // Chunk-load failures (stale page after a deploy, connection dropped
+  // mid-load) are told to reload, because retrying the same missing
+  // file cannot work. Browser wordings differ, so cover each one.
+  const chunkErrors = [
+    Object.assign(new Error('Loading chunk 482 failed.'), { name: 'ChunkLoadError' }),
+    new Error('Failed to fetch dynamically imported module: https://freefixbox.me/_next/static/chunks/x.js'),
+    new Error('error loading dynamically imported module'),
+    new Error('Importing a module script failed.'),
+  ];
+  for (const e of chunkErrors) {
+    assert.equal(ER.isChunkLoadError(e), true, e.message);
+    const copy = ER.toolFailureCopy(e);
+    assert.equal(copy.reloadFirst, true);
+    assert.match(copy.body, /Reload the page/);
+    assert.match(copy.body, /Nothing you entered was uploaded/);
+  }
+  // A bug inside a tool is a different message: try again first, and
+  // honestly warn that input may need re-entering.
+  const bug = ER.toolFailureCopy(new TypeError('x is not a function'));
+  assert.equal(ER.isChunkLoadError(new TypeError('x is not a function')), false);
+  assert.equal(bug.reloadFirst, false);
+  assert.match(bug.body, /may need to enter it again/);
+  assert.equal(ER.isChunkLoadError(null), false);
+  assert.equal(ER.isChunkLoadError(undefined), false);
+  assert.equal(ER.isChunkLoadError(''), false);
+  // The boundary is actually wired around every tool, keyed by slug so
+  // one tool's failure cannot follow the visitor to the next tool, and
+  // an unknown slug shows a message instead of a blank panel.
+  const workbench = fs.readFileSync(
+    new URL('../src/components/tools/ToolWorkbench.tsx', import.meta.url), 'utf8');
+  assert.match(workbench, /<ToolErrorBoundary key=\{slug\}>/);
+  assert.match(workbench, /This tool is not available/);
+  assert.doesNotMatch(workbench, /if \(!Tool\) return null/);
+  const boundary = fs.readFileSync(
+    new URL('../src/components/tools/ToolErrorBoundary.tsx', import.meta.url), 'utf8');
+  assert.match(boundary, /getDerivedStateFromError/);
+  assert.match(boundary, /role="alert"/);
+  assert.match(boundary, /window\.location\.reload\(\)/);
+  // Page-level failures get the same plain recovery, not the framework
+  // default screen with no way back into the site.
+  const errorPage = fs.readFileSync(
+    new URL('../src/app/error.tsx', import.meta.url), 'utf8');
+  assert.match(errorPage, /Browse all tools/);
+  assert.match(errorPage, /isChunkLoadError/);
+});
+
+check('download filenames stay recognisable, unique and saveable', () => {
+  const bytes = (s) => new TextEncoder().encode(s).length;
+  // Legal punctuation is kept, so names that differ only by it no longer
+  // collapse onto one output name in a batch.
+  assert.equal(F.downloadName('IMG_20270102_153045 (1).jpg', 'compressed', 'jpg'),
+    'IMG_20270102_153045 (1)-compressed.jpg');
+  assert.equal(F.downloadName('my.photo.final.PNG', 'compressed', 'jpg'), 'my.photo.final-compressed.jpg');
+  assert.notEqual(F.downloadName('a_b.jpg', 'compressed', 'jpg'),
+    F.downloadName('ab.jpg', 'compressed', 'jpg'));
+  // Only genuinely illegal characters are replaced.
+  assert.equal(F.downloadName('report: final?.pdf', 'organised', 'pdf'), 'report- final-organised.pdf');
+  assert.equal(F.baseName('photo .jpg'), 'photo');
+  assert.equal(F.baseName('???.jpg'), 'file');
+  // Windows reserves these stems with any extension.
+  assert.equal(F.downloadName('CON.pdf', 'compressed', 'pdf'), 'CON-file-compressed.pdf');
+  assert.equal(F.baseName('aux.png'), 'aux-file');
+  // Long names are capped by UTF-8 bytes, suffix and extension intact,
+  // so the saved name stays under the 255-byte filesystem limit.
+  const longAscii = F.downloadName(`${'a'.repeat(300)}.jpg`, 'compressed', 'jpg');
+  assert.ok(bytes(longAscii) <= 200, longAscii);
+  assert.ok(longAscii.endsWith('-compressed.jpg'));
+  const longUrdu = F.downloadName(`${'\u0645'.repeat(200)}.png`, '100kb', 'jpg');
+  assert.ok(bytes(longUrdu) <= 200, longUrdu);
+  assert.ok(longUrdu.endsWith('-100kb.jpg'));
+  // Emoji are never split into broken surrogate halves.
+  const emoji = F.downloadName(`${'\u{1F600}'.repeat(100)}.png`, 'clean', 'png');
+  assert.ok(bytes(emoji) <= 200);
+  assert.equal(emoji, [...emoji].join(''));
+  assert.doesNotMatch(emoji, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  // Batch names are made unique case-insensitively, in order, and a
+  // pre-existing -2 is skipped rather than reused.
+  assert.deepEqual(
+    F.uniqueDownloadNames(['Photo.jpg', 'photo.jpg', 'photo.jpg']),
+    ['Photo.jpg', 'photo-2.jpg', 'photo-3.jpg']);
+  assert.deepEqual(
+    F.uniqueDownloadNames(['a.jpg', 'a-2.jpg', 'a.jpg']),
+    ['a.jpg', 'a-2.jpg', 'a-3.jpg']);
+  assert.deepEqual(F.uniqueDownloadNames(['a.pdf', 'a.pdf']), ['a.pdf', 'a-2.pdf']);
+  // Uniqueness marking a capped name still fits the byte limit.
+  const capped = F.uniqueDownloadNames([longAscii, longAscii]);
+  assert.notEqual(capped[0], capped[1]);
+  assert.ok(capped.every((n) => bytes(n) <= 200 && n.endsWith('.jpg')));
+  // The shared result list dedupes centrally, so tools that build names
+  // without checking cannot hand Download all two identical names.
+  const shared = fs.readFileSync(
+    new URL('../src/components/tools/fileShared.tsx', import.meta.url), 'utf8');
+  assert.match(shared, /uniqueDownloadNames\(results\.map/);
+});
+
+check('related tools link every live tool to real, working peers', () => {
+  // Regression guard: templated related lists once left 45 of 125 live
+  // tools with no incoming related link at all, and one live page pointed
+  // at the still-testing background remover as if it were a next step.
+  const registry = JSON.parse(fs.readFileSync(
+    new URL('../src/content/registry.json', import.meta.url), 'utf8'));
+  const bySlug = new Map(registry.tools.map((t) => [t.slug, t]));
+  const incoming = new Map(registry.tools.map((t) => [t.slug, 0]));
+  for (const tool of registry.tools) {
+    if (tool.status !== 'live') continue;
+    assert.equal(tool.related.length, 3, tool.slug);
+    assert.equal(new Set(tool.related).size, 3, tool.slug);
+    for (const slug of tool.related) {
+      assert.notEqual(slug, tool.slug);
+      assert.equal(bySlug.get(slug)?.status, 'live', `${tool.slug} -> ${slug}`);
+      incoming.set(slug, incoming.get(slug) + 1);
+    }
+  }
+  for (const tool of registry.tools) {
+    if (tool.status === 'live') assert.ok(incoming.get(tool.slug) >= 1, tool.slug);
+  }
+  // Guide bylines must not claim a month before the guide existed: the
+  // four guides added on 2 January 2027 carry their own updated month.
+  const guidePage = fs.readFileSync(
+    new URL('../src/app/guides/[slug]/page.tsx', import.meta.url), 'utf8');
+  assert.match(guidePage, /g\.updated \?\? 'December 2026'/);
+  for (const slug of [
+    'merge-documents-for-an-application',
+    'scan-documents-with-your-phone',
+    'youtube-thumbnail-readable-on-a-phone',
+    'whatsapp-order-link-for-a-small-shop',
+  ]) {
+    assert.equal(
+      registry.guides.find((g) => g.slug === slug)?.updated, 'January 2027', slug);
+  }
+});
+
+check('print stylesheet keeps content and colour, drops site chrome', () => {
+  // Regression guard: with no print rules, printing a guide also
+  // printed the sticky header, footer, search box, buttons and the
+  // upload area, and colour swatches lost their colour because
+  // browsers drop backgrounds when printing.
+  const css = fs.readFileSync(
+    new URL('../src/app/globals.css', import.meta.url), 'utf8');
+  const print = css.slice(css.indexOf('@media print'));
+  assert.ok(print.length > 0, 'globals.css has a print block');
+  for (const chrome of ['.header', '.footer', '.search-block', '.btn',
+    '.dropzone', '.ad-slot', '.tool-actions']) {
+    assert.match(print, new RegExp(`\\${chrome}[,\\s][^}]*display: none`),
+      `${chrome} hidden when printing`);
+  }
+  // The swatch is the result of a colour tool, so its colour must
+  // survive printing even with background graphics turned off.
+  assert.match(print, /\.swatch[^}]*print-color-adjust: exact/);
+  // Headings stay with the text under them, cards do not split.
+  assert.match(print, /h1, h2, h3 \{ break-after: avoid; \}/);
+  assert.match(print, /break-inside: avoid/);
+  // A printed guide still shows where an outside link goes.
+  assert.match(print, /\.guide a\[href\^='http'\]::after/);
+});
+
+check('exact numbers survive JSON, CSV and YAML conversion', () => {
+  // Regression: JSON.parse rounds past the safe integer range, so a
+  // 64-bit ID came back changed (12345678901234567890 became
+  // 12345678901234567000) from every converter that parsed it.
+  const id = '12345678901234567890';
+  assert.equal(DV.processJson(`{"id":${id},"neg":-9007199254740993,"safe":9007199254740991,"s":"${id}"}`, { mode: 'minify' }).output,
+    `{"id":${id},"neg":-9007199254740993,"safe":9007199254740991,"s":"${id}"}`);
+  assert.match(DV.processJson(`{"b":${id},"a":1}`, { sortKeys: true }).output, new RegExp(`"b": ${id}`));
+  assert.equal(DV.processJson(id, { mode: 'validate' }).stats.type, 'number');
+  assert.equal(L.formatJson(`{"id":${id}}`, 0), `{"id":${id}}`);
+  // Overflow and long decimals keep their digits; ordinary decimals
+  // still normalise, and a pasted marker-like string is left alone.
+  assert.equal(DV.processJson('{"a":1e999,"b":0.12345678901234567890123,"c":1.50}', { mode: 'minify' }).output,
+    '{"a":1e999,"b":0.12345678901234567890123,"c":1.5}');
+  assert.equal(DV.processJson('{"e":"\\u0000freefixbox-exact-number-0\\u0000","f":12345678901234567890}', { mode: 'minify' }).output,
+    '{"e":"\\u0000freefixbox-exact-number-0\\u0000","f":12345678901234567890}');
+  assert.equal(M.jsonToCsv(`[{"id":${id},"name":"Ali"}]`), `id,name\n${id},Ali`);
+  assert.equal(M.jsonToCsv(`[{"meta":{"ref":${id}}}]`), `meta\n"{""ref"":${id}}"`);
+  assert.match(M.csvToJson(`id,name\n${id},Ali`, { inferTypes: true }), new RegExp(`"id": ${id}`));
+  assert.match(V.yamlToJson(`id: ${id}\nquoted: "${id}"`), new RegExp(`"id": ${id}`));
+  assert.match(V.yamlToJson(`id: ${id}\nquoted: "${id}"`), new RegExp(`"quoted": "${id}"`));
+  throws(() => L.formatJson('{"a":012345678901234567890}'), /not valid JSON/);
+});
+
+check('htaccess domain redirect keeps the chosen scheme', () => {
+  // Regression: the www rules hard-coded https, so unticking Force
+  // HTTPS still sent visitors to https, which breaks a site with no
+  // certificate. The domain redirect now keeps the arriving scheme.
+  const www = V.htaccessFile({ forceHttps: false, wwwMode: 'www' });
+  assert.match(www, /RewriteRule \^\(\.\*\)\$ %\{REQUEST_SCHEME\}:\/\/www\.%\{HTTP_HOST\}%\{REQUEST_URI\}/);
+  assert.doesNotMatch(www, /https:\/\//);
+  const nonwww = V.htaccessFile({ forceHttps: false, wwwMode: 'nonwww' });
+  assert.match(nonwww, /RewriteRule \^\(\.\*\)\$ %\{REQUEST_SCHEME\}:\/\/%1%\{REQUEST_URI\}/);
+  assert.doesNotMatch(nonwww, /https:\/\//);
+  // With Force HTTPS on, both redirects still land on https.
+  const forced = V.htaccessFile({ forceHttps: true, wwwMode: 'www' });
+  assert.match(forced, /RewriteCond %\{HTTPS\} off/);
+  assert.match(forced, /https:\/\/www\.%\{HTTP_HOST\}/);
+  assert.doesNotMatch(forced, /REQUEST_SCHEME/);
+});
+
+check('hashtags keep apostrophe words together', () => {
+  // Regression: an apostrophe used to split the word, so "don't stop"
+  // produced #don #stop #donstop instead of #dont #stop #dontstop.
+  assert.deepEqual(CR.generateHashtags("don't stop", { count: 3 }).tags, ['#dont', '#stop', '#dontstop']);
+  // Curly apostrophe and possessives join the same way.
+  assert.deepEqual(CR.generateHashtags('Ahmed’s kitchen', { count: 2 }).tags, ['#ahmeds', '#kitchen']);
+  assert.deepEqual(CR.generateHashtags("rock'n'roll night", { count: 2 }).tags, ['#rocknroll', '#night']);
+  assert.deepEqual(CR.generateHashtags("90's music", { count: 2 }).tags, ['#90s', '#music']);
+  // Outer quotes are not part of the word and must not join neighbours.
+  assert.deepEqual(CR.generateHashtags("'quoted' words", { count: 2 }).tags, ['#quoted', '#words']);
+  assert.deepEqual(CR.generateHashtags("believin' in you", { count: 2 }).tags, ['#believin', '#in']);
+  // Camel style capitalises the joined word as one part.
+  assert.ok(CR.generateHashtags("don't stop", { style: 'camel', count: 3 }).tags.includes('#dontStop'));
+  // Caption hashtags inherit the same fix.
+  assert.match(CR.captionOptions({ topic: "don't stop" })[0].text, /#dont\b/);
+  // The legacy helper follows the same rule.
+  assert.deepEqual(L.makeHashtags("don't stop believin'"), ['#dont', '#stop', '#believin']);
+});
+
+check('html entity names keep their case', () => {
+  // Regression: the decoder lowercased entity names before lookup, so
+  // &Eacute; came back as é instead of É. Named references are
+  // case-sensitive, and a made-up casing is not an entity at all.
+  assert.equal(M.htmlEntities('&Eacute; &Agrave; &AElig; &Ccedil; &Ntilde; &Oslash; &Yuml;', 'decode'),
+    'É À Æ Ç Ñ Ø Ÿ');
+  assert.equal(M.htmlEntities('&eacute; &agrave;', 'decode'), 'é à');
+  assert.equal(M.htmlEntities('&AMP; &LT;tag&GT; &COPY; &REG;', 'decode'), '& <tag> © ®');
+  assert.equal(M.htmlEntities('&EACUTE; &eAcute; &NBSP;', 'decode'), '&EACUTE; &eAcute; &NBSP;');
+});
+
+check('numeric sort reads leading-dot decimals and exponents at full value', () => {
+  // Regression: the number pattern required a digit before the decimal
+  // point, so ".5 kg" sorted as 5 (after "2 kg"), "-.5" lost its sign,
+  // and "1e3 units" sorted as 1 instead of 1000.
+  assert.equal(M.sortLines('.5 kg\n2 kg\n10 kg', 'numeric').text, '.5 kg\n2 kg\n10 kg');
+  assert.equal(M.sortLines('0 kg\n-.5 kg\n-2 kg', 'numeric').text, '-2 kg\n-.5 kg\n0 kg');
+  assert.equal(M.sortLines('1e3 units\n500 units\n2e3 units', 'numeric').text,
+    '500 units\n1e3 units\n2e3 units');
+  assert.equal(M.sortLines('1,000.5 total\n999 total', 'numeric').text,
+    '999 total\n1,000.5 total');
+});
+
+check('colour converter keeps transparency instead of making it opaque', () => {
+  // Regression: alpha was parsed and then dropped, so a fully
+  // transparent red converted to opaque #ff0000 in every output, and
+  // an alpha of 999% was accepted without a word.
+  const clear = L.describeColor('rgba(255, 0, 0, 0)');
+  assert.equal(clear.hex, '#ff000000');
+  assert.equal(clear.rgb, 'rgba(255, 0, 0, 0)');
+  assert.equal(clear.hsl, 'hsla(0, 100%, 50%, 0)');
+  assert.equal(clear.a, 0);
+  const half = L.describeColor('rgba(255, 0, 0, 0.5)');
+  assert.equal(half.hex, '#ff000080');
+  assert.equal(half.rgb, 'rgba(255, 0, 0, 0.5)');
+  assert.equal(L.describeColor('hsla(0, 100%, 50%, 25%)').hex, '#ff000040');
+  assert.equal(L.describeColor('rgb(255 0 0 / 0.5)').hex, '#ff000080');
+  // 4 and 8 digit hex carry alpha too, and round-trip exactly.
+  assert.equal(L.describeColor('#f008').hex, '#ff000088');
+  assert.equal(L.describeColor('#ff000080').hex, '#ff000080');
+  assert.equal(L.describeColor('#ff000080').rgb, 'rgba(255, 0, 0, 0.502)');
+  // Opaque colours keep the plain 6-digit / rgb() / hsl() forms.
+  assert.equal(L.describeColor('rgba(255, 0, 0, 1)').hex, '#ff0000');
+  assert.equal(L.describeColor('rgba(255, 0, 0, 100%)').rgb, 'rgb(255, 0, 0)');
+  assert.equal(L.describeColor('#ff0000ff').hex, '#ff0000');
+  // Out-of-range alpha is an error, never silently clamped or dropped.
+  throws(() => L.describeColor('rgba(255, 0, 0, 999%)'), /Transparency/);
+  throws(() => L.describeColor('rgba(255, 0, 0, 2)'), /Transparency/);
+  throws(() => L.describeColor('hsla(0, 100%, 50%, 101%)'), /Transparency/);
+});
 
 console.log(`\nAll ${passed} tool logic tests passed.`);
 

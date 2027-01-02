@@ -167,10 +167,11 @@ function contrast(fg, bg) {
 }
 
 const cssText = fs.existsSync(globalsPath) ? fs.readFileSync(globalsPath, 'utf8') : '';
-const cssVar = (name, fallback) => (cssText.match(new RegExp(`--${name}:#([0-9a-f]{6})`, 'i')) || [])[1] || fallback;
+const cssVar = (name, fallback) => (cssText.match(new RegExp(`--${name}:\\s*#([0-9a-f]{6})`, 'i')) || [])[1] || fallback;
 const pairs = [
   ['navy body text', cssVar('navy', '0b2a4a'), 'ffffff'],
   ['muted secondary text', cssVar('muted', '5b6b7c'), 'ffffff'],
+  ['faint small text and placeholders', cssVar('faint', '5d7288'), 'ffffff'],
   ['sky links and buttons', cssVar('sky', '0a72ad'), 'ffffff'],
   ['white text on sky button', 'ffffff', cssVar('sky', '0a72ad')],
   ['white text on navy', 'ffffff', cssVar('navy', '0b2a4a')],
