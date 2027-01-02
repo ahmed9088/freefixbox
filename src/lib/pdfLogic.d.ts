@@ -4,11 +4,11 @@ export function extractPdfPages(bytes: Uint8Array | ArrayBuffer, indices: number
 export function organizePdf(bytes: Uint8Array | ArrayBuffer, order: number[]): Promise<Uint8Array>;
 export function signPdf(
   bytes: Uint8Array | ArrayBuffer,
-  options?: { pngBytes?: Uint8Array | null; text?: string; pageIndex?: number; x?: number; y?: number; widthFraction?: number },
+  options?: { pngBytes?: Uint8Array | null; jpgBytes?: Uint8Array | null; text?: string; pageIndex?: number; allPages?: boolean; x?: number; y?: number; widthFraction?: number },
 ): Promise<Uint8Array>;
 export function imagesToPdf(
   images: Array<{ bytes: Uint8Array | ArrayBuffer; type: 'jpg' | 'png' }>,
-  options?: { pageSize?: 'a4' | 'letter' | 'fit'; margin?: number },
+  options?: { pageSize?: 'a4' | 'letter' | 'fit'; margin?: number; orientation?: 'auto' | 'portrait' | 'landscape'; fit?: 'fit' | 'fill' },
 ): Promise<Uint8Array>;
 export function compressPdfBestEffort(
   bytes: Uint8Array | ArrayBuffer,

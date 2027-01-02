@@ -12,3 +12,11 @@ export function fitToTargetBytes(
 export interface PhotoPreset { id: string; name: string; width: number; height: number; note: string }
 export const PHOTO_PRESETS: PhotoPreset[];
 export function photoPreset(id: string): PhotoPreset;
+export interface SocialSize { id: string; name: string; width: number; height: number }
+export const SOCIAL_SIZES: SocialSize[];
+export function resizePlan(srcW: number, srcH: number, options?: {
+  mode?: string; width?: number; height?: number; percent?: number; fit?: string;
+}): { width: number; height: number; crop: { sx: number; sy: number; sw: number; sh: number } | null };
+export function splitPageGroups(totalPages: number, options?: {
+  mode?: string; ranges?: string; every?: number;
+}): number[][];

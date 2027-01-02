@@ -22,14 +22,14 @@ export async function loadImage(file: File): Promise<LoadedImage> {
 
 export function drawToCanvas(
   source: ImageBitmap, width: number, height: number,
-  options: { whiteBackground?: boolean; crop?: { sx: number; sy: number; sw: number; sh: number } } = {},
+  options: { whiteBackground?: boolean; background?: string; crop?: { sx: number; sy: number; sw: number; sh: number } } = {},
 ): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(width));
   canvas.height = Math.max(1, Math.round(height));
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Your browser could not prepare the image. Please try again.');
-  if (options.whiteBackground) { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+  if (options.whiteBackground || options.background) { ctx.fillStyle = options.background || '#ffffff'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
   if (options.crop) {
     const { sx, sy, sw, sh } = options.crop;
     ctx.drawImage(source, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
