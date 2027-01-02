@@ -10,7 +10,7 @@ export default function Page() {
   return (
     <>
       <h1>Privacy</h1>
-      <p className="muted">Last updated 31 December 2026.</p>
+      <p className="muted">Last updated 2 January 2027.</p>
 
       <h2>Your files stay on your device</h2>
       <p>
@@ -24,14 +24,20 @@ export default function Page() {
         <a href="/security/">security page</a>.
       </p>
 
-      <h2>One exception: Voice Notes</h2>
+      <h2>Exceptions: Voice Notes and online speech voices</h2>
       <p>
         Voice Notes uses your browser&apos;s built-in speech recognition.
         In Chrome, that recognition is provided by Google speech services,
-        so the audio you dictate may leave your device for recognition, as
-        the tool itself states before you start. No other tool sends your
-        files or typed input anywhere, and the finished notes stay in your
-        browser tab.
+        and other browsers may use their own provider, so the audio you
+        dictate may leave your device for recognition, as the tool itself
+        states before you start. The finished notes stay in your browser tab.
+      </p>
+      <p>
+        Text to Speech uses the voices your browser offers. Voices marked
+        as online voices in that tool are provided by your browser maker,
+        so text read with an online voice may be sent to that provider.
+        Choosing a device voice keeps the reading on your device. No other
+        tool sends your files or typed input anywhere.
       </p>
 
       <h2>No accounts</h2>
@@ -39,6 +45,22 @@ export default function Page() {
         There is no sign-up, no login and no user profile. We do not ask for
         your name, email address or phone number, and there is no account
         database to leak.
+      </p>
+
+      <h2>Saved in your browser</h2>
+      <p>
+        Favourite tools and your recently used tools are saved in your
+        browser&apos;s local storage, as tool names only, so the homepage
+        can show them next visit. That list is never sent anywhere, holds
+        no file contents or typed input, and you can clear it any time by
+        clearing this site&apos;s data in your browser settings.
+      </p>
+      <p>
+        So the tools keep working when your connection drops, your browser
+        also keeps a copy of the FreeFixBox pages and program files you
+        have already opened. That offline copy holds pages only, never
+        your files or anything you type into a tool, and clearing this
+        site&apos;s data in your browser settings removes it.
       </p>
 
       <h2>Cookies, analytics and advertising</h2>
