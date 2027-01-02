@@ -30,6 +30,10 @@ export default function Page() {
         the first use of a heavier tool downloads its processing engine from
         this site, which is program code arriving, not your data leaving.
         Downloading your result also happens locally, straight from the page.
+        The two speech tools are the stated exception: Voice Notes
+        recognition, and Text to Speech with a voice marked online, are
+        provided by your browser maker and may use that provider&apos;s
+        service, as both tools and the privacy page state.
       </p>
 
       <h2>Passwords and signatures</h2>
