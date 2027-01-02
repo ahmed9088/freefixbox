@@ -8,9 +8,9 @@ things other tool sites charge for: batch processing, exact-KB compression
 for student and job portals, OCR, HEIC conversion and PDF password
 protection, with no sign-up, no watermark, no captcha and no daily limits.
 
-> **Status (31 Dec 2026, wave 7):** **122 of 123 tools are live** with real
-> client-side engines, plus **26 live presets**, **22 live guides** and
-> **7 category hubs**. The one remaining tool, Background Remover, stays
+> **Status (2 Jan 2027):** live at [freefixbox.me](https://freefixbox.me).
+> **125 of 126 tools are live** with real client-side engines, plus
+> **38 live presets**, **26 live guides** and **7 category hubs**. The one remaining tool, Background Remover, stays
 > `migrating` and `noindex`: the available models are either very large
 > downloads or carry licences (AGPL, non-commercial) that do not fit a free
 > ad-supported site. It will go live only with a model that is light,
@@ -29,10 +29,26 @@ protection, with no sign-up, no watermark, no captcha and no daily limits.
   watermark, rotate, crop, extract text and images, PDF to JPG
 - **Text, creator, developer, student, calculators:** counters, cleaners,
   formatters, QR codes that never expire, captions, hashtags, CGPA and
-  marks tools, citations, and more
+  marks tools, citations, a zakat calculator with nisab check, an
+  EAN/UPC barcode generator, a PDF invoice generator, and more
 - **Discovery:** instant search with everyday synonyms ("lock pdf",
   "iphone photo", "100kb"), popular tools, favourites and recent tools
   saved only in the visitor's browser
+- **Offline:** a service worker (`public/sw.js`) keeps pages and program
+  files the visitor has already opened, so visited tools reopen and work
+  without a connection. Navigations are network-first (never stale
+  online), hashed build assets are cache-first, and the heavy engines
+  are excluded from the cache to protect storage quota. Unvisited pages
+  fall back to a plain `/offline/` page (noindex, not in the sitemap)
+- **Failure recovery:** every tool runs inside an error boundary
+  (`src/components/tools/ToolErrorBoundary.tsx`), so a lazy chunk that
+  fails to load after a deploy, or a tool that throws, shows a plain
+  reload / try-again message inside the tool panel instead of breaking
+  the whole page. Chunk-load failures are detected in
+  `src/lib/errorLogic.js` and told to reload, since retrying a missing
+  file cannot work. Page-level failures use `src/app/error.tsx` with
+  the same recovery options. Nothing is reported anywhere; there is no
+  error tracking.
 - **Trust pages:** About, Privacy, Terms, Contact, Security, Changelog,
   Licences (third-party open-source notices; full list with versions in
   `THIRD_PARTY_NOTICES.md` — note libheif inside HEIC to JPG is LGPL-3.0,
@@ -81,9 +97,9 @@ are **off by default** and only turn on with explicit env flags; turning
 either on requires updating the Privacy page first. No tracking is on by
 default.
 
-Set `NEXT_PUBLIC_SITE_URL` to the real production origin before a public
-build so canonicals, sitemap and schema use the right domain. The default
-is the planned domain and must not be treated as live until Ahmed buys it.
+Canonicals, sitemap, robots and schema default to the production origin
+`https://freefixbox.me`. Only set `NEXT_PUBLIC_SITE_URL` when building for
+a different origin (a preview deploy, for example).
 
 ## Registry rules
 
@@ -91,38 +107,37 @@ is the planned domain and must not be treated as live until Ahmed buys it.
 - `npm run validate` fails on duplicate routes, invalid slugs, missing
   fields, unknown categories, unregistered preset parents, and any
   mismatch between a tool's `live` status and its component in
-  `ToolWorkbench`.
+  `ToolWorkbench`. It also fails when a live tool does not list exactly
+  three distinct live related tools, or when a live tool has no incoming
+  related link from another live tool, so new tools cannot become
+  orphans that only the index pages mention. Guides added after launch
+  carry an `updated` month (`"January 2027"` form) for their byline;
+  launch guides fall back to December 2026.
 - Only `status: "live"` entries enter the sitemap and become indexable.
 - A tool goes live only after its engine passes real tests. Heavy engines
   must lazy-load per tool and label their first-use download size.
 
-## Launch checklist
+## Launch state
 
-Full detail: [docs/launch-checklist.md](docs/launch-checklist.md).
+Launched 31 Dec 2026. Historical detail: [docs/launch-checklist.md](docs/launch-checklist.md).
 
-1. **GitHub:** Ahmed creates the repository under his account (name and
-   public/private are his decision) and pushes. This repo has **not**
-   been pushed yet.
-2. **Hosting:** import into Vercel (framework preset Next.js, no server
-   functions needed). **Vercel Hobby warning:** Hobby is
-   personal/non-commercial. FreeFixBox is intended for ads, sponsorship
-   and client leads, so use Vercel Pro or a host whose terms allow
-   commercial use before monetising. Ahmed decides hosting.
-3. **Domain:** `freefixbox.com` was available on Porkbun on 31 Dec 2026
-   at **$11.81/year** with the same renewal and free WHOIS privacy.
-   Recheck price and availability before purchase. Ahmed buys it in his
-   own account and enables privacy, auto-renew, registrar lock and 2FA.
-4. **DNS:** add apex + `www` in Vercel, copy the exact DNS records Vercel
-   shows into Porkbun, verify HTTPS and the canonical redirect, set
-   `NEXT_PUBLIC_SITE_URL`, redeploy.
-5. **Search Console:** submit `/sitemap.xml` in Google Search Console and
-   Bing Webmaster Tools, then check indexing of tool and guide pages.
-6. **Real-file QA (Ahmed):** iPhone HEIC photo, OCR on a real English and
-   Urdu photo, Protect PDF open-with-password test, exact-KB upload to a
-   real portal, mobile Safari and Chrome. See the checklist doc.
-7. **Money, later:** apply for AdSense only after the site is live on the
-   real domain with trust pages; ads and analytics stay off until Ahmed
-   sets the env flags and the Privacy page discloses them.
+- **GitHub:** public repo
+  [ahmed9088/freefixbox](https://github.com/ahmed9088/freefixbox), MIT licence.
+- **Hosting:** Cloudflare Pages (free plan), static export, deploying from
+  the GitHub repo. `https://freefixbox.me` and `https://www.freefixbox.me`
+  both serve with SSL.
+- **Domain:** `freefixbox.me`, registered at Namecheap, expires
+  31 Dec 2027. Auto-renew was off when last checked, so renewal needs
+  watching before expiry.
+- **Search:** Google Search Console and Bing Webmaster Tools both accepted
+  `https://freefixbox.me/sitemap.xml` (188 URLs discovered on 1 Jan 2027;
+  the sitemap now lists 207 indexable pages: 125 tools, 38 presets,
+  26 guides, 7 category hubs, home, tools and guides indexes, and
+  8 information pages). The migrating Background Remover stays out of the
+  sitemap and `noindex`.
+- **Still open:** real-file QA on an iPhone HEIC photo, Urdu OCR, QR
+  scanning and mobile browsers; AdSense only after the Privacy page
+  discloses advertising, with ads and analytics off until then.
 
 ## Product rules
 
