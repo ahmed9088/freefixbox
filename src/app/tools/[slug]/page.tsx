@@ -41,7 +41,11 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   }
   const item = tools.find((x) => x.slug === slug) || presets.find((x) => x.slug === slug);
   if (!item) return {};
-  return pageMetadata(toolTitle(item.name), item.description, `/tools/${slug}/`, isIndexable(item.status), 'keywords' in item ? item.keywords : undefined);
+  const parent = 'parentTool' in item ? tools.find((t) => t.slug === item.parentTool) : undefined;
+  const keywords = 'keywords' in item
+    ? item.keywords
+    : [...new Set([item.name.toLowerCase(), ...(parent ? parent.keywords : [])])];
+  return pageMetadata(toolTitle(item.name), item.description, `/tools/${slug}/`, isIndexable(item.status), keywords);
 }
 
 export default async function ToolRoute({ params }: { params: Promise<{ slug: string }> }) {
@@ -54,9 +58,8 @@ export default async function ToolRoute({ params }: { params: Promise<{ slug: st
         <h1>{category.name}</h1>
         <p className="page-intro">{category.description}</p>
         <p className="muted">
-          {tools.filter((t) => t.category === slug && t.status === 'live').length} free tools,
-          no sign-up, no limits. Files never leave your device, so private documents stay
-          private. Search below, or browse the full list.
+          {tools.filter((t) => t.category === slug && t.status === 'live').length} tools in
+          this category. Search, or browse the list below.
         </p>
         <ToolSearch category={slug} heading={`Search ${category.name.toLowerCase()}`} />
         <div className="grid">
@@ -74,7 +77,10 @@ export default async function ToolRoute({ params }: { params: Promise<{ slug: st
 
   const parentTool = preset ? tools.find((t) => t.slug === preset.parentTool) : undefined;
   const liveSlug = tool?.status === 'live' ? tool.slug : preset?.status === 'live' && parentTool?.status === 'live' ? parentTool.slug : null;
-  const related = (tool?.related ?? parentTool?.related ?? [])
+  const relatedSlugs = preset && parentTool
+    ? [parentTool.slug, ...(parentTool.related ?? []).filter((s) => s !== parentTool.slug)]
+    : (tool?.related ?? []);
+  const related = relatedSlugs
     .map((relatedSlug) => tools.find((t) => t.slug === relatedSlug))
     .filter((t): t is NonNullable<typeof t> => Boolean(t));
   const owner = tool ?? parentTool;
@@ -86,11 +92,17 @@ export default async function ToolRoute({ params }: { params: Promise<{ slug: st
     (g) => g.status === 'live' && (g.toolSlug === slug || g.toolSlug === owner?.slug
       || (g.links ?? []).some((link) => link.slug === slug || link.slug === owner?.slug)),
   );
-  const faqs = owner && liveSlug ? toolFaqs(owner) : [];
+  const faqs = owner && liveSlug ? toolFaqs(owner, item.name) : [];
 
   return (
     <>
       <JsonLd data={toolSchema(item.name, item.description, `/tools/${slug}/`)} />
+      <JsonLd data={breadcrumbSchema([
+        { name: 'Home', path: '/' },
+        { name: 'Tools', path: '/tools/' },
+        ...(ownerCategory ? [{ name: ownerCategory.name, path: `/tools/${ownerCategory.slug}/` }] : []),
+        { name: item.name, path: `/tools/${slug}/` },
+      ])} />
       {faqs.length > 0 && <JsonLd data={faqSchema(faqs)} />}
       <p className="breadcrumb">
         <Link href="/tools/">Tools</Link>
@@ -116,12 +128,12 @@ export default async function ToolRoute({ params }: { params: Promise<{ slug: st
           <section className="panel">
             <h2>How it works</h2>
             <ol className="steps">
-              {owner && howToSteps(owner).map((step) => <li key={step.slice(0, 40)}>{step}</li>)}
+              {owner && howToSteps(owner, item.name).map((step) => <li key={step.slice(0, 40)}>{step}</li>)}
             </ol>
           </section>
           {faqs.length > 0 && (
             <section className="panel">
-              <h2>Questions about {item.name}</h2>
+              <h2>Before you use it</h2>
               <div className="faq-list">
                 {faqs.map((faq) => (
                   <details className="faq" key={faq.q}>
