@@ -1,7 +1,7 @@
 import { pageMetadata } from '@/lib/seo';
 
 export const metadata = pageMetadata(
-  'About FreeFixBox | FreeFixBox',
+  'About | FreeFixBox',
   'FreeFixBox is a free toolbox built by Ahmed Saffar Memon. Every tool is free, with no sign-up, no watermark and no daily limits, and files never leave your device.',
   '/about/',
 );
