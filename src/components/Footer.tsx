@@ -13,7 +13,7 @@ export default function Footer() {
           <p className="muted">{site.tagline}</p>
         </div>
         <div>
-          <h3>Tools</h3>
+          <h2>Tools</h2>
           <nav aria-label="Tool categories">
             {categories.map((c) => (
               <Link key={c.slug} href={`/tools/${c.slug}/`}>{c.name}</Link>
@@ -21,7 +21,7 @@ export default function Footer() {
           </nav>
         </div>
         <div>
-          <h3>FreeFixBox</h3>
+          <h2>FreeFixBox</h2>
           <nav aria-label="Site">
             {infoPages.map((p) => (
               <Link key={p.slug} href={`/${p.slug}/`}>{p.name}</Link>

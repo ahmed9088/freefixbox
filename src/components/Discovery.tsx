@@ -12,20 +12,39 @@ export interface Tool {
 }
 const popularTools = popularIndex as Tool[];
 let fullIndexPromise: Promise<Tool[]> | null = null;
+let fullIndex: Tool[] | null = null;
+const fullIndexListeners = new Set<(tools: Tool[]) => void>();
 function loadFullIndex(): Promise<Tool[]> {
+  if (fullIndex) return Promise.resolve(fullIndex);
   if (!fullIndexPromise) {
     fullIndexPromise = import('@/content/toolIndex.json')
-      .then((m) => m.default as Tool[])
-      .catch(() => popularTools);
+      .then((m) => {
+        fullIndex = m.default as Tool[];
+        fullIndexListeners.forEach((listener) => listener(fullIndex as Tool[]));
+        return fullIndex;
+      })
+      .catch(() => {
+        // Do not cache the failure: search would silently stay limited
+        // to popular tools. Clearing the promise lets the next focus
+        // or keystroke retry the download.
+        fullIndexPromise = null;
+        return popularTools;
+      });
   }
   return fullIndexPromise;
 }
-/** Popular tools immediately; the full index code-splits in after idle. */
+/**
+ * Popular tools immediately. The full index downloads only when the
+ * visitor actually searches or has saved tools to resolve, so a plain
+ * homepage visit never pays for it.
+ */
 function useTools(): Tool[] {
-  const [tools, setTools] = useState<Tool[]>(popularTools);
+  const [tools, setTools] = useState<Tool[]>(fullIndex ?? popularTools);
   useEffect(() => {
-    const timer = window.setTimeout(() => { void loadFullIndex().then(setTools); }, 800);
-    return () => window.clearTimeout(timer);
+    if (fullIndex) { setTools(fullIndex); return; }
+    const listener = (loaded: Tool[]) => setTools(loaded);
+    fullIndexListeners.add(listener);
+    return () => { fullIndexListeners.delete(listener); };
   }, []);
   return tools;
 }
@@ -82,7 +101,7 @@ export function RecentTracker({ slug }: { slug: string }) {
 function ToolResultCard({ tool }: { tool: Tool }) {
   return (
     <div className="card tool-result">
-      <Link href={`/tools/${tool.slug}/`}>
+      <Link prefetch={false} href={`/tools/${tool.slug}/`}>
         <span className="tile" aria-hidden="true">{tool.name.charAt(0)}</span>
         <h3>{tool.name}</h3>
         <p>{tool.description}</p>
@@ -122,6 +141,14 @@ export function ToolSearch({ category, heading }: { category?: string; heading?:
           />
         </div>
       </div>
+      {/* Screen readers otherwise hear nothing as results change. */}
+      <p className="sr-only" role="status" aria-live="polite">
+        {query.trim()
+          ? results.length
+            ? `${results.length} tool${results.length === 1 ? '' : 's'} found for ${query.trim()}.`
+            : `No tool matches ${query.trim()}.`
+          : ''}
+      </p>
       {!query.trim() && !category && <p className="muted search-note">Popular right now. Start typing to search all tools.</p>}
       {results.length ? (
         <div className="grid">
@@ -138,6 +165,8 @@ export function SavedTools() {
   const tools = useTools();
   const favourites = useStoredList(FAVOURITES_KEY);
   const recent = useStoredList(RECENT_KEY);
+  const hasSaved = favourites.length > 0 || recent.length > 0;
+  useEffect(() => { if (hasSaved) void loadFullIndex(); }, [hasSaved]);
   const bySlug = useMemo(() => new Map(tools.map((t) => [t.slug, t])), [tools]);
   const favouriteTools = favourites.map((s) => bySlug.get(s)).filter(Boolean) as Tool[];
   const recentTools = recent
