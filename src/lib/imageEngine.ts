@@ -42,7 +42,16 @@ export function drawToCanvas(
 export function canvasToBlob(canvas: HTMLCanvasElement, format: ImageFormat, quality = 0.85): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error('The image could not be saved in that format. Try JPG instead.'))),
+      (blob) => {
+        if (!blob) { reject(new Error('The image could not be saved in that format. Try JPG instead.')); return; }
+        // Some browsers silently fall back to PNG for WebP; never hand back
+        // a file whose extension does not match its real format.
+        if (blob.type && blob.type !== FORMAT_MIME[format]) {
+          reject(new Error(`This browser cannot save ${format.toUpperCase()} images. Choose JPG or PNG instead.`));
+          return;
+        }
+        resolve(blob);
+      },
       FORMAT_MIME[format],
       format === 'png' ? undefined : quality,
     );

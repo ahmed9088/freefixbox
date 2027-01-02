@@ -3,33 +3,164 @@
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
   if (bytes < 1024) return `${Math.round(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024; let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${value.toFixed(unit === 0 ? 1 : 2)} ${units[unit]}`;
+}
+
+// Download filenames. The old cleaner deleted every character except
+// letters, numbers, hyphens and spaces, so "IMG_2027 (1).jpg" and
+// "IMG2027 1.jpg" (or "a_b.jpg" and "ab.jpg") collapsed onto the same
+// output name in a batch, and a long original name produced a download
+// name over the 255-byte filesystem limit, which browsers then truncate
+// or refuse, sometimes losing the extension. Keep every character that
+// is legal in a filename, replace only the illegal ones, and cap the
+// whole name at 200 UTF-8 bytes (leaving room for a browser-added
+// " (1)") while always preserving the suffix and extension.
+const MAX_DOWNLOAD_NAME_BYTES = 200;
+const utf8Encoder = new TextEncoder();
+const utf8Length = (text) => utf8Encoder.encode(text).length;
+
+function truncateToBytes(text, maxBytes) {
+  if (maxBytes <= 0) return '';
+  if (utf8Length(text) <= maxBytes) return text;
+  // Cut on grapheme boundaries so emoji and combining marks (Urdu text
+  // included) are never split into broken halves.
+  const parts = typeof Intl !== 'undefined' && Intl.Segmenter
+    ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)].map((s) => s.segment)
+    : [...text];
+  let out = '';
+  let bytes = 0;
+  for (const part of parts) {
+    const size = utf8Length(part);
+    if (bytes + size > maxBytes) break;
+    out += part;
+    bytes += size;
+  }
+  return out;
+}
+
+const ILLEGAL_NAME_CHARS = /[<>:"/\\|?*\u0000-\u001f\u007f]/g;
+// Windows reserves these stems with any extension, so "CON.jpg" cannot
+// be saved there at all.
+const RESERVED_STEMS = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function cleanStem(raw) {
+  const stem = String(raw || '')
+    .replace(ILLEGAL_NAME_CHARS, '-')
+    .replace(/\s+/g, ' ')
+    .replace(/^[. ]+/, '')
+    .replace(/[-. ]+$/, '');
+  if (!stem) return 'file';
+  return RESERVED_STEMS.test(stem) ? `${stem}-file` : stem;
 }
 
 export function baseName(name) {
   const clean = String(name || 'file').split(/[\\/]/).pop() || 'file';
   const dot = clean.lastIndexOf('.');
-  return (dot > 0 ? clean.slice(0, dot) : clean).replace(/[^\w\- ]+/g, '').trim() || 'file';
+  const stem = cleanStem(dot > 0 ? clean.slice(0, dot) : clean);
+  // Direct uses append ".ext" themselves, so leave room for that.
+  return truncateToBytes(stem, MAX_DOWNLOAD_NAME_BYTES - 20).replace(/[-. ]+$/, '') || 'file';
 }
 
 export function downloadName(original, suffix, ext) {
-  return `${baseName(original)}-${suffix}.${ext.replace(/^\./, '')}`;
+  const cleanSuffix = String(suffix || '').replace(ILLEGAL_NAME_CHARS, '-').replace(/^[-. ]+|[-. ]+$/g, '');
+  const cleanExt = String(ext || '').replace(/^\.+/, '').replace(ILLEGAL_NAME_CHARS, '-').replace(/[-. ]+$/, '');
+  const tail = `${cleanSuffix ? `-${cleanSuffix}` : ''}${cleanExt ? `.${cleanExt}` : ''}`;
+  const stem = truncateToBytes(baseName(original), MAX_DOWNLOAD_NAME_BYTES - utf8Length(tail))
+    .replace(/[-. ]+$/, '') || 'file';
+  return `${stem}${tail}`;
+}
+
+/**
+ * Make a download name unique within a batch, recording it in `used`.
+ * Comparison is case-insensitive because the default Windows and macOS
+ * filesystems are: "Photo.jpg" and "photo.jpg" are the same file there,
+ * so Download all used to hand the browser two names it had to rename
+ * itself, with no way for the visitor to tell which output was which.
+ */
+export function uniqueDownloadName(name, used) {
+  const raw = String(name || 'file').replace(ILLEGAL_NAME_CHARS, '-').replace(/[. ]+$/, '') || 'file';
+  const dot = raw.lastIndexOf('.');
+  const stem = cleanStem(dot > 0 ? raw.slice(0, dot) : raw);
+  const ext = dot > 0 ? raw.slice(dot) : '';
+  const key = (candidate) => candidate.normalize('NFC').toLowerCase();
+  let candidate = `${truncateToBytes(stem, MAX_DOWNLOAD_NAME_BYTES - utf8Length(ext)).replace(/[-. ]+$/, '') || 'file'}${ext}`;
+  for (let n = 2; used.has(key(candidate)); n += 1) {
+    const marker = `-${n}`;
+    const room = MAX_DOWNLOAD_NAME_BYTES - utf8Length(marker) - utf8Length(ext);
+    candidate = `${truncateToBytes(stem, room).replace(/[-. ]+$/, '') || 'file'}${marker}${ext}`;
+  }
+  used.add(key(candidate));
+  return candidate;
+}
+
+/** Unique, saveable versions of a whole result list's names, in order. */
+export function uniqueDownloadNames(names) {
+  const used = new Set();
+  return (names || []).map((name) => uniqueDownloadName(name, used));
+}
+
+// Some systems report no MIME type for files picked, dropped or pasted
+// (HEIC and SVG on Windows are common examples), so a known extension is
+// used as a fallback when the type is empty. A reported type is trusted
+// as-is: a renamed file does not pass on its extension alone when the
+// browser knows it is something else, except for explicit ".ext" entries
+// in the accept list, which is how the HTML accept attribute itself works.
+const EXTENSION_TYPES = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
+  gif: 'image/gif', bmp: 'image/bmp', avif: 'image/avif', svg: 'image/svg+xml',
+  heic: 'image/heic', heif: 'image/heif', pdf: 'application/pdf', txt: 'text/plain',
+};
+
+/**
+ * Does a file satisfy an HTML accept attribute value such as
+ * "image/jpeg,image/png", "image/*" or "application/pdf,.pdf"?
+ * Drag and drop and paste bypass the file picker, so the tools check
+ * this themselves instead of feeding the wrong file to an engine.
+ */
+export function fileMatchesAccept(file, accept) {
+  const rules = String(accept || '').split(',').map((r) => r.trim().toLowerCase()).filter(Boolean);
+  if (!rules.length) return true;
+  const name = String(file?.name || '').toLowerCase();
+  const extension = name.includes('.') ? name.split('.').pop() : '';
+  const type = String(file?.type || '').toLowerCase().split(';')[0].trim()
+    || EXTENSION_TYPES[extension] || '';
+  return rules.some((rule) => {
+    if (rule.startsWith('.')) return extension === rule.slice(1);
+    if (rule.endsWith('/*')) return type.startsWith(rule.slice(0, -1));
+    return type === rule;
+  });
+}
+
+/** Split picked, dropped or pasted files into accepted and rejected. */
+export function partitionAcceptedFiles(files, accept) {
+  const accepted = [];
+  const rejected = [];
+  for (const file of files || []) {
+    (fileMatchesAccept(file, accept) ? accepted : rejected).push(file);
+  }
+  return { accepted, rejected };
 }
 
 /** Parse "1-3, 5, 8-" style page ranges into sorted unique 0-based indices. */
 export function parsePageRanges(input, totalPages) {
-  const text = String(input || '').trim();
+  // Accept the dash characters people paste from documents, and semicolons
+  // as separators, not just the ASCII hyphen and comma.
+  const text = String(input || '').replace(/[\u2010-\u2015]/g, '-').trim();
   if (!text) throw new Error('Type the pages you want, for example 1-3, 5.');
   if (!Number.isInteger(totalPages) || totalPages < 1) throw new Error('This PDF has no pages to read.');
   const pages = new Set();
-  for (const part of text.split(',')) {
+  for (const part of text.split(/[,;]/)) {
     const piece = part.trim();
     if (!piece) continue;
-    const match = piece.match(/^(\d+)?\s*-\s*(\d+)?$/) || piece.match(/^(\d+)$/);
+    // A bare "-" used to parse as the whole document.
+    const match = piece.match(/^(\d+)\s*-\s*(\d+)?$/) || piece.match(/^-\s*(\d+)$/) || piece.match(/^(\d+)$/);
     if (!match) throw new Error(`"${piece}" is not a page or range. Use a form like 1-3, 5.`);
     let start; let end;
-    if (match.length === 2) { start = end = Number(match[1]); }
+    if (piece.startsWith('-')) { start = 1; end = Number(match[1]); }
+    else if (match.length === 2) { start = end = Number(match[1]); }
     else { start = match[1] ? Number(match[1]) : 1; end = match[2] ? Number(match[2]) : totalPages; }
     if (start < 1 || end < 1 || start > totalPages || end > totalPages) {
       throw new Error(`Pages must be between 1 and ${totalPages}. "${piece}" is outside that.`);
@@ -44,6 +175,7 @@ export function parsePageRanges(input, totalPages) {
 /** Fit width/height inside a box, keeping the aspect ratio. Never upscales unless asked. */
 export function fitDimensions(width, height, maxWidth, maxHeight, allowUpscale = false) {
   if (!(width > 0) || !(height > 0)) throw new Error('The image size could not be read.');
+  if (!(maxWidth > 0) || !(maxHeight > 0)) throw new Error('Enter a maximum width and height above zero.');
   let scale = Math.min(maxWidth / width, maxHeight / height);
   if (!allowUpscale) scale = Math.min(scale, 1);
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), scale };
@@ -116,6 +248,8 @@ export const SOCIAL_SIZES = [
  */
 export function resizePlan(srcW, srcH, { mode = 'pixels', width = 0, height = 0, percent = 50, fit = 'keep-shape' } = {}) {
   if (!(srcW > 0) || !(srcH > 0)) throw new Error('The image size could not be read.');
+  if (!['pixels', 'percent', 'longest-side'].includes(mode)) throw new Error('Choose how to resize: pixels, percent or longest side.');
+  if (!['keep-shape', 'fill-crop', 'stretch'].includes(fit)) throw new Error('Choose how the image fills the new size.');
   let targetW; let targetH;
   if (mode === 'percent') {
     if (!(percent >= 1 && percent <= 400)) throw new Error('Choose a percentage between 1 and 400.');
@@ -130,11 +264,12 @@ export function resizePlan(srcW, srcH, { mode = 'pixels', width = 0, height = 0,
   }
   if (!(width >= 1)) throw new Error('Enter a width of at least 1 pixel.');
   if (!height) {
-    targetW = Math.round(width);
-    targetH = Math.max(1, Math.round(srcH * width / srcW));
+    targetW = Math.max(1, Math.round(width));
+    targetH = Math.max(1, Math.round(srcH * targetW / srcW));
     return { width: targetW, height: targetH, crop: null };
   }
-  targetW = Math.round(width); targetH = Math.round(height);
+  if (!(height >= 1)) throw new Error('Enter a height of at least 1 pixel, or 0 for automatic.');
+  targetW = Math.max(1, Math.round(width)); targetH = Math.max(1, Math.round(height));
   if (fit === 'keep-shape') {
     const fitted = fitDimensions(srcW, srcH, targetW, targetH, true);
     return { width: fitted.width, height: fitted.height, crop: null };
@@ -143,12 +278,57 @@ export function resizePlan(srcW, srcH, { mode = 'pixels', width = 0, height = 0,
     const ratio = targetW / targetH;
     let sw = srcW; let sh = srcH;
     if (srcW / srcH > ratio) sw = Math.round(srcH * ratio); else sh = Math.round(srcW / ratio);
+    // Extreme shapes can round a crop side to 0, which canvas rejects.
+    sw = Math.min(srcW, Math.max(1, sw)); sh = Math.min(srcH, Math.max(1, sh));
     return {
       width: targetW, height: targetH,
-      crop: { sx: Math.round((srcW - sw) / 2), sy: Math.round((srcH - sh) / 2), sw, sh },
+      crop: {
+        sx: Math.min(srcW - sw, Math.max(0, Math.round((srcW - sw) / 2))),
+        sy: Math.min(srcH - sh, Math.max(0, Math.round((srcH - sh) / 2))),
+        sw, sh,
+      },
     };
   }
   return { width: targetW, height: targetH, crop: null }; // stretch
+}
+
+/**
+ * EXIF orientation (1-8) of a JPEG, or 1 when there is none. Phone photos
+ * often store the pixels sideways with orientation 6 or 8; embedding those
+ * bytes straight into a PDF keeps them sideways, so callers re-encode
+ * through a canvas (which applies the orientation) when this is not 1.
+ */
+export function jpegExifOrientation(bytes) {
+  try {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.byteLength < 4 || view.getUint16(0) !== 0xffd8) return 1;
+    let offset = 2;
+    while (offset + 4 <= view.byteLength) {
+      const marker = view.getUint16(offset);
+      if ((marker & 0xff00) !== 0xff00) return 1;
+      const length = view.getUint16(offset + 2);
+      if (length < 2) return 1;
+      if (marker === 0xffe1 && offset + 10 <= view.byteLength
+        && view.getUint32(offset + 4) === 0x45786966) { // "Exif"
+        const tiff = offset + 10;
+        const little = view.getUint16(tiff) === 0x4949;
+        const u16 = (at) => view.getUint16(at, little);
+        const u32 = (at) => view.getUint32(at, little);
+        const ifd = tiff + u32(tiff + 4);
+        const entries = u16(ifd);
+        for (let i = 0; i < entries; i += 1) {
+          const entry = ifd + 2 + i * 12;
+          if (u16(entry) === 0x0112) {
+            const value = u16(entry + 8);
+            return value >= 1 && value <= 8 ? value : 1;
+          }
+        }
+        return 1;
+      }
+      offset += 2 + length;
+    }
+  } catch { return 1; }
+  return 1;
 }
 
 /**

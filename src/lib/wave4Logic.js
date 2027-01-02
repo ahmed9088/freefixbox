@@ -478,15 +478,20 @@ export function averageRgb(data) {
 /**
  * Intrinsic SVG size from viewBox or width/height attributes.
  * Handles single or double quotes and px/pt/mm/cm/in units (converted at
- * 96 px per inch). Percentages and missing values fall back to the other
- * source, then to a square, so callers always get a usable ratio.
+ * 96 px per inch). When only one dimension is absolute (the other is a
+ * percentage, "auto" or missing) and a viewBox is present, the missing
+ * dimension is derived from the viewBox aspect ratio. Mixing the absolute
+ * dimension with the raw viewBox dimension instead would mix pixels with
+ * viewBox units and squash or stretch the converted image. With no usable
+ * size at all the ratio falls back to square, so callers always get a
+ * usable ratio.
  */
 export function parseSvgSize(text) {
   const source = String(text || '');
   const attr = (name) => source.match(new RegExp(`<svg[^>]*\\s${name}\\s*=\\s*["']([^"']+)["']`, 'i'))?.[1];
   const toPx = (value) => {
     if (!value) return 0;
-    const match = String(value).trim().match(/^([\d.]+)\s*(px|pt|mm|cm|in)?$/i);
+    const match = String(value).trim().match(/^(\d*\.?\d+(?:e[+-]?\d+)?)\s*(px|pt|mm|cm|in)?$/i);
     if (!match) return 0; // %, em, auto etc. carry no absolute size
     const n = Number(match[1]);
     const unit = (match[2] || 'px').toLowerCase();
@@ -496,11 +501,15 @@ export function parseSvgSize(text) {
   const viewBox = attr('viewBox')?.trim().split(/[\s,]+/).map(Number);
   const vbW = viewBox && viewBox.length === 4 && viewBox[2] > 0 ? viewBox[2] : 0;
   const vbH = viewBox && viewBox.length === 4 && viewBox[3] > 0 ? viewBox[3] : 0;
-  const width = toPx(attr('width')) || vbW;
-  const height = toPx(attr('height')) || vbH;
-  if (width > 0 && height > 0) return { width, height, ratio: height / width };
-  if (vbW > 0 && vbH > 0) return { width: vbW, height: vbH, ratio: vbH / vbW };
-  return { width: 0, height: 0, ratio: 1 };
+  const attrW = toPx(attr('width'));
+  const attrH = toPx(attr('height'));
+  if (attrW > 0 && attrH > 0) return { width: attrW, height: attrH, ratio: attrH / attrW };
+  if (vbW > 0 && vbH > 0) {
+    if (attrW > 0) return { width: attrW, height: (attrW * vbH) / vbW, ratio: vbH / vbW };
+    if (attrH > 0) return { width: (attrH * vbW) / vbH, height: attrH, ratio: vbH / vbW };
+    return { width: vbW, height: vbH, ratio: vbH / vbW };
+  }
+  return { width: attrW, height: attrH, ratio: 1 };
 }
 
 /**

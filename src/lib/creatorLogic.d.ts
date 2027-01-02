@@ -24,3 +24,4 @@ export function checkSocialSizeV2(width: number | string, height: number | strin
 export const EMOJI_CATEGORIES: { name: string; emojis: [string, string][] }[];
 export function searchEmojisV2(query?: string, category?: string): { name: string; emojis: [string, string][] }[];
 export function usernameStyles(name?: string, options?: { style?: string; separator?: string; numbers?: boolean; count?: number | string }): string[];
+export function qrPayload(mode: string, fields?: { text?: string; phone?: string; message?: string; email?: string; subject?: string; ssid?: string; password?: string; security?: string; hidden?: boolean; lat?: string; lng?: string; name?: string }): string;

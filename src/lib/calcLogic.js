@@ -78,19 +78,24 @@ export function gstCalc(amount, rate, mode = 'exclusive') {
   const percent = num(rate, 'the GST / tax rate');
   if (value < 0) fail('The amount cannot be negative.');
   if (percent < 0 || percent > 100) fail('The GST / tax rate must be between 0 and 100 percent.');
+  // CGST and SGST are halves of the rounded tax, so they always add back
+  // up to the tax shown (rounding each half separately can lose a paisa).
+  const splitTax = (tax) => {
+    const roundedTax = round(tax);
+    const cgst = round(roundedTax / 2);
+    return { tax: roundedTax, cgst, sgst: round(roundedTax - cgst) };
+  };
   if (mode === 'exclusive' || mode === 'add') {
     const tax = (value * percent) / 100;
     return {
-      base: round(value), tax: round(tax), total: round(value + tax), rate: percent,
-      cgst: round(tax / 2), sgst: round(tax - tax / 2), mode: 'exclusive',
+      base: round(value), ...splitTax(tax), total: round(value + tax), rate: percent, mode: 'exclusive',
     };
   }
   if (mode === 'inclusive' || mode === 'remove') {
     const base = value / (1 + percent / 100);
     const tax = value - base;
     return {
-      base: round(base), tax: round(tax), total: round(value), rate: percent,
-      cgst: round(tax / 2), sgst: round(tax - tax / 2), mode: 'inclusive',
+      base: round(base), ...splitTax(tax), total: round(value), rate: percent, mode: 'inclusive',
     };
   }
   return fail('Choose whether the amount already includes tax or tax is added on top.');
@@ -343,22 +348,49 @@ function parseDate(value, label) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value).trim());
   if (!match) fail(`That ${label} could not be read. Use the date picker.`);
   const [, y, m, d] = match.map(Number);
-  const date = new Date(Date.UTC(y, m - 1, d));
+  // Date.UTC maps years 0 to 99 onto 1900 to 1999, so set the year directly.
+  const date = new Date(Date.UTC(2000, m - 1, d));
+  date.setUTCFullYear(y);
   if (date.getUTCFullYear() !== y || date.getUTCMonth() !== m - 1 || date.getUTCDate() !== d) {
     fail(`That ${label} is not a real calendar date.`);
   }
   return date;
 }
-const toIso = (date) => date.toISOString().slice(0, 10);
+const toIso = (date) => {
+  const year = date.getUTCFullYear();
+  const yyyy = year >= 0 && year <= 9999 ? String(year).padStart(4, '0') : String(year);
+  return `${yyyy}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
+};
 const weekdayOf = (date) => date.toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
+
+/**
+ * Today's calendar date where the visitor is, as YYYY-MM-DD. Reading the
+ * UTC fields instead put "today" a day behind for the first hours of the
+ * local day east of UTC (until 5 AM in Pakistan), so an age or birthday
+ * checked after midnight came out a day short.
+ */
+export function localDateIso(now = new Date()) {
+  const year = now.getFullYear();
+  const yyyy = year >= 0 && year <= 9999 ? String(year).padStart(4, '0') : String(year);
+  return `${yyyy}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+}
 
 /** Add whole months, clamping the day to the end of a shorter month. */
 function addMonthsClamped(date, months) {
   const total = date.getUTCFullYear() * 12 + date.getUTCMonth() + months;
   const year = Math.floor(total / 12);
   const month = ((total % 12) + 12) % 12;
-  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-  return new Date(Date.UTC(year, month, Math.min(date.getUTCDate(), lastDay)));
+  // Build from 1 January so setting the year cannot roll 29 February into
+  // March before the day is clamped to the target month.
+  const utcDate = (y, m, d) => {
+    const built = new Date(Date.UTC(2000, 0, 1));
+    built.setUTCFullYear(y);
+    built.setUTCMonth(m);
+    built.setUTCDate(d);
+    return built;
+  };
+  const lastDay = utcDate(year, month + 1, 0).getUTCDate();
+  return utcDate(year, month, Math.min(date.getUTCDate(), lastDay));
 }
 
 /**
@@ -382,7 +414,7 @@ export function ageCalc(dobValue, onValue) {
   const dob = parseDate(dobValue, 'your date of birth');
   const on = onValue
     ? parseDate(onValue, 'the date to calculate age on')
-    : parseDate(toIso(new Date()), 'today');
+    : parseDate(localDateIso(), 'today');
   if (dob > on) fail('Date of birth cannot be after the date you are calculating age on.');
   const { years, months, days } = decompose(dob, on);
   const totalDays = Math.round((on - dob) / DAY_MS);

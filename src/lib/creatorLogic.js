@@ -69,12 +69,18 @@ export const GRADIENT_DIRECTIONS = [
 export function gradientValue({ colors, type = 'linear', angle = 90 } = {}) {
   const stops = (colors || []).filter((c) => c && c.hex);
   if (stops.length < 2) fail('A gradient needs at least two colours.');
-  const parts = stops.map((c) => {
+  const ordered = [...stops].sort((x, y) => {
+    const sx = x.stop === '' || x.stop == null ? null : Number(x.stop);
+    const sy = y.stop === '' || y.stop == null ? null : Number(y.stop);
+    return sx == null || sy == null ? 0 : sx - sy;
+  });
+  const parts = ordered.map((c) => {
     const hex = parseHex(c.hex);
     const stop = c.stop === '' || c.stop == null ? null : clampInt(c.stop, 0, 100, 'colour stop');
     return stop == null ? hex : `${hex} ${stop}%`;
   }).join(', ');
-  const a = ((Math.round(Number(angle) || 0) % 360) + 360) % 360;
+  if (!Number.isFinite(Number(angle))) fail('Enter a gradient angle in degrees.');
+  const a = ((Math.round(Number(angle)) % 360) + 360) % 360;
   if (type === 'radial') return `radial-gradient(circle, ${parts})`;
   if (type === 'conic') return `conic-gradient(from ${a}deg, ${parts})`;
   if (type === 'linear') return `linear-gradient(${a}deg, ${parts})`;
@@ -164,27 +170,37 @@ export function paletteExport(colors, format = 'hex') {
 
 const GENERIC_TAGS = ['viral', 'trending', 'explore', 'fyp', 'instagood', 'daily', 'creator', 'community'];
 export function generateHashtags(text, { count = 15, style = 'lower', separator = 'space', generic = false } = {}) {
-  const words = [...new Set(String(text || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 2))];
+  if (!['lower', 'camel', 'upper'].includes(style)) fail('Choose a hashtag style.');
+  if (!['space', 'lines', 'comma'].includes(separator)) fail('Choose how hashtags are separated.');
+  // An apostrophe between two letters or digits is part of the word, not a
+  // word break, so "don't" tags as #dont and "90's" as #90s instead of
+  // splitting into #don / #90. Outer quotes ('quoted', believin') are not
+  // between letters, so they still separate as before.
+  const words = [...new Set(String(text || '').toLowerCase()
+    .replace(/([\p{L}\p{N}])['’‘ʼ](?=[\p{L}\p{N}])/gu, '$1')
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter((w) => [...w].length > 1))];
   if (!words.length) fail('Type a topic or a few keywords first.');
   const n = clampInt(count, 1, 30, 'how many hashtags');
+  // Keep each tag as parts so CamelCase can capitalise every part,
+  // including suffix combos like streetFoodTips and loveStreetFood.
   const combos = [];
-  for (const w of words) combos.push(w);
-  for (let i = 0; i + 1 < words.length; i += 1) combos.push(words[i] + words[i + 1]);
-  if (words.length > 2) combos.push(words.join(''));
-  for (const w of words) combos.push(`${w}tips`, `${w}daily`, `love${w}`);
-  if (generic) combos.push(...GENERIC_TAGS);
-  const styled = [...new Set(combos)].slice(0, n).map((tag) => {
-    if (style === 'camel') {
-      // Rebuild camel case from the original words where the tag is a combo.
-      const parts = words.filter((w) => tag.includes(w));
-      const body = parts.length > 1 && parts.join('') === tag
-        ? parts.map((w, i) => (i === 0 ? w : w[0].toUpperCase() + w.slice(1))).join('')
-        : tag;
-      return `#${body}`;
-    }
-    if (style === 'upper') return `#${tag.toUpperCase()}`;
-    return `#${tag}`;
-  });
+  for (const w of words) combos.push([w]);
+  for (let i = 0; i + 1 < words.length; i += 1) combos.push([words[i], words[i + 1]]);
+  if (words.length > 2) combos.push(words);
+  for (const w of words) combos.push([w, 'tips'], [w, 'daily'], ['love', w]);
+  if (generic) combos.push(...GENERIC_TAGS.map((t) => [t]));
+  const seen = new Set();
+  const styled = [];
+  for (const parts of combos) {
+    const joined = parts.join('');
+    if (seen.has(joined)) continue;
+    seen.add(joined);
+    const body = style === 'camel'
+      ? parts.map((w, i) => (i === 0 ? w : w[0].toUpperCase() + w.slice(1))).join('')
+      : style === 'upper' ? joined.toUpperCase() : joined;
+    styled.push(`#${body}`);
+    if (styled.length >= n) break;
+  }
   return { tags: styled, text: styled.join(separator === 'lines' ? '\n' : separator === 'comma' ? ', ' : ' ') };
 }
 
@@ -208,11 +224,16 @@ export function captionOptions({ topic, tone = 'friendly', platform = 'instagram
     poetic: [`${cap}, and the day felt a little softer.`, `Some stories begin quietly. This one began with ${t}.`, `${cap}. Hold on to the light while it lasts.`],
   };
   const list = banks[tone] || fail('Choose a tone from the list.');
+  if (!['short', 'medium', 'long'].includes(length)) fail('Choose a caption length.');
+  if (!(cta in CAPTION_CTAS)) fail('Choose a call to action.');
   const marks = { instagram: '✨', tiktok: '🔥', linkedin: '', x: '', youtube: '▶️', facebook: '💙' };
   const limit = { instagram: 2200, tiktok: 2200, linkedin: 3000, x: 280, youtube: 5000, facebook: 63206 }[platform];
   if (!limit) fail('Choose a platform from the list.');
-  const tags = hashtagCount > 0 && platform !== 'linkedin'
-    ? generateHashtags(t, { count: Math.min(30, hashtagCount) }).text : '';
+  let tags = '';
+  if (hashtagCount > 0 && platform !== 'linkedin') {
+    // A topic with no hashtag-able words (symbols, emoji) still gets captions.
+    try { tags = generateHashtags(t, { count: Math.min(30, hashtagCount) }).text; } catch { tags = ''; }
+  }
   return list.map((line) => {
     let body = length === 'short' ? line.split('.')[0] + '.' : line;
     if (length === 'long') body += ` It is easy to rush past things like this, but slowing down for ${t} reminded me why the small details matter.`;
@@ -304,7 +325,7 @@ export const SOCIAL_SIZE_CATALOG = [
 
 export function checkSocialSizeV2(width, height, { platform = 'all', limit = 6 } = {}) {
   const w = Number(width); const h = Number(height);
-  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) fail('Enter the image width and height in pixels.');
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0) fail('Enter the image width and height in whole pixels.');
   const ratio = w / h;
   const pool = SOCIAL_SIZE_CATALOG.filter((s) => platform === 'all' || s.platform === platform);
   if (!pool.length) fail('Choose a platform from the list.');
@@ -318,14 +339,16 @@ export function checkSocialSizeV2(width, height, { platform = 'all', limit = 6 }
       cropPercent: Math.round((1 - kept) * 100),
       ratioDiff: Math.abs(targetRatio - ratio),
     };
-  }).sort((a, b) => a.ratioDiff - b.ratioDiff)
+  }).sort((a, b) => Number(b.exact) - Number(a.exact)
+    || a.ratioDiff - b.ratioDiff
+    || Math.abs(a.width - w) + Math.abs(a.height - h) - (Math.abs(b.width - w) + Math.abs(b.height - h)))
     .slice(0, clampInt(limit, 1, 20, 'how many matches'))
     .map(({ ratioDiff, ...rest }) => rest);
   const gcd = (a, b) => (b ? gcd(b, a % b) : a);
-  const d = gcd(Math.round(w), Math.round(h)) || 1;
+  const d = gcd(w, h) || 1;
   return {
     width: w, height: h, aspectRatio: Math.round(ratio * 100) / 100,
-    ratioText: `${Math.round(w) / d}:${Math.round(h) / d}`,
+    ratioText: `${w / d}:${h / d}`,
     megapixels: Math.round((w * h) / 10000) / 100, matches,
   };
 }
@@ -358,27 +381,142 @@ export function searchEmojisV2(query = '', category = 'all') {
 export function usernameStyles(name, { style = 'mixed', separator = 'none', numbers = false, count = 20 } = {}) {
   const parts = String(name || '').toLowerCase().replace(/[^a-z0-9 ]/g, '').trim().split(/\s+/).filter(Boolean);
   if (!parts.length) fail('Type your name or a keyword first.');
+  if (!['none', 'dot', 'underscore'].includes(separator)) fail('Choose what goes between words.');
   const joined = parts.join('');
   const sep = separator === 'dot' ? '.' : separator === 'underscore' ? '_' : '';
-  const dotted = parts.join(sep || '');
+  const dotted = parts.join(sep);
+  const withSuffix = (suffix) => (sep && parts.length > 1 ? `${dotted}${sep}${suffix}` : `${joined}${suffix}`);
+  const withPrefix = (prefix) => (sep && parts.length > 1 ? `${prefix}${sep}${dotted}` : `${prefix}${joined}`);
   const banks = {
-    professional: [`${dotted}`, `${joined}official`, `${joined}hq`, `${joined}studio`, `${joined}works`, `the${joined}`, `${joined}consulting`, `${joined}digital`],
-    creative: [`its${joined}`, `hey${joined}`, `${joined}creates`, `${joined}daily`, `iam${joined}`, `${joined}x`, `by${joined}`, `${joined}verse`],
+    professional: [dotted, withSuffix('official'), withSuffix('hq'), withSuffix('studio'), withSuffix('works'), withPrefix('the'), withSuffix('consulting'), withSuffix('digital')],
+    creative: [withPrefix('its'), withPrefix('hey'), withSuffix('creates'), withSuffix('daily'), withPrefix('iam'), withSuffix('x'), withPrefix('by'), withSuffix('verse')],
     short: [joined.slice(0, 12), parts[0], `${parts[0]}${parts[1] ? parts[1][0] : ''}`, `${parts[0][0]}${parts.slice(1).join('')}`, `${joined}pk`],
-    gaming: [`${joined}plays`, `${joined}gg`, `x${joined}x`, `${joined}op`, `${joined}yt`, `${joined}live`, `its${joined}gaming`],
-    business: [`${joined}store`, `${joined}shop`, `${joined}hub`, `${joined}pk`, `shop${joined}`, `${joined}online`, `${joined}mart`],
+    gaming: [withSuffix('plays'), withSuffix('gg'), `x${joined}x`, withSuffix('op'), withSuffix('yt'), withSuffix('live'), `${withPrefix('its')}${sep}gaming`],
+    business: [withSuffix('store'), withSuffix('shop'), withSuffix('hub'), withSuffix('pk'), withPrefix('shop'), withSuffix('online'), withSuffix('mart')],
   };
   const pool = style === 'mixed' ? Object.values(banks).flat() : banks[style] || fail('Choose a username style.');
   const ideas = new Set();
-  for (const base of pool) {
+  const add = (base) => {
     // Platform-safe: letters/digits/dot/underscore, no leading/trailing dot,
     // no double dots, 3 to 30 characters (Instagram's limits).
-    const clean = base.replace(/[^a-z0-9._]/g, '').replace(/\.{2,}/g, '.').replace(/^[._]+|[._]+$/g, '');
-    if (clean.length >= 3 && clean.length <= 30) ideas.add(clean);
+    const clean = String(base).replace(/[^a-z0-9._]/g, '').replace(/\.{2,}/g, '.').replace(/^[._]+|[._]+$/g, '');
+    if (clean.length < 3 || clean.length > 30) return;
+    ideas.add(clean);
     if (numbers) for (const n of ['01', '07', '99', '2027']) {
       const withNum = `${clean}${n}`;
       if (withNum.length <= 30) ideas.add(withNum);
     }
+  };
+  for (const base of pool) add(base);
+  if (!ideas.size) {
+    // Very long names overflow every styled variant; truncate the base so
+    // the tool still returns usable ideas instead of an empty list.
+    for (const suffix of ['', 'official', 'hq', 'studio', 'pk', 'x']) {
+      add(joined.slice(0, 30 - suffix.length) + suffix);
+    }
+    add(joined.slice(0, 12));
   }
   return [...ideas].slice(0, clampInt(count, 1, 40, 'how many ideas'));
+}
+
+/* ---------------- QR payloads (all modes) ---------------- */
+
+const qrPhone = (phone, { required = true } = {}) => {
+  const raw = String(phone || '').trim();
+  if (!raw) {
+    if (required) fail('Type the phone number with country code.');
+    return '';
+  }
+  if (/[a-zA-Z]/.test(raw)) fail('Phone numbers cannot contain letters or extensions. Type digits with country code, for example +92 300 1234567.');
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 7 || digits.length > 15) fail('Type the phone number with country code, for example +92 300 1234567.');
+  return `${raw.startsWith('+') ? '+' : ''}${digits}`;
+};
+
+/**
+ * Build the text a QR code should hold for each mode.
+ * Returns '' when the mode's main field is still empty (nothing to show yet),
+ * and throws a readable error for filled-in but invalid details.
+ */
+export function qrPayload(mode, fields = {}) {
+  const text = String(fields.text || '').trim();
+  const message = String(fields.message || '').trim();
+  switch (mode) {
+    case 'url':
+    case 'image': {
+      if (!text) return '';
+      const url = /^https?:\/\//i.test(text) ? text : `https://${text}`;
+      try { new URL(url); } catch { fail('That does not look like a valid link.'); }
+      if (/\s/.test(text)) fail('Links cannot contain spaces. Check the link and try again.');
+      return url;
+    }
+    case 'text':
+      return text;
+    case 'whatsapp': {
+      if (!String(fields.phone || '').trim()) return '';
+      const digits = qrPhone(fields.phone).replace('+', '');
+      if (digits.startsWith('0')) fail('Type the WhatsApp number with country code, for example +92 300 1234567. Local numbers starting with 0 will not work.');
+      return `https://wa.me/${digits}${message ? `?text=${encodeURIComponent(message)}` : ''}`;
+    }
+    case 'wifi': {
+      const ssid = String(fields.ssid || '').trim();
+      if (!ssid) return '';
+      const security = fields.security || 'WPA';
+      if (!['WPA', 'WEP', 'nopass'].includes(security)) fail('Choose the Wi-Fi security type.');
+      const password = String(fields.password || '');
+      if (security !== 'nopass' && !password) fail('Type the Wi-Fi password, or choose "No password" for an open network.');
+      const escape = (v) => String(v).replace(/([\\;,":])/g, '\\$1');
+      const parts = [`T:${security}`, `S:${escape(ssid)}`];
+      if (security !== 'nopass') parts.push(`P:${escape(password)}`);
+      if (fields.hidden) parts.push('H:true');
+      return `WIFI:${parts.join(';')};;`;
+    }
+    case 'email': {
+      const email = String(fields.email || '').trim();
+      if (!email) return '';
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('That email address does not look right.');
+      const params = new URLSearchParams();
+      if (String(fields.subject || '').trim()) params.set('subject', String(fields.subject).trim());
+      if (message) params.set('body', message);
+      const query = params.toString();
+      return `mailto:${email}${query ? `?${query}` : ''}`;
+    }
+    case 'sms': {
+      if (!String(fields.phone || '').trim()) return '';
+      return `sms:${qrPhone(fields.phone)}${message ? `?&body=${encodeURIComponent(message)}` : ''}`;
+    }
+    case 'phone': {
+      if (!String(fields.phone || '').trim()) return '';
+      return `tel:${qrPhone(fields.phone)}`;
+    }
+    case 'location': {
+      const latRaw = String(fields.lat ?? '').trim();
+      const lngRaw = String(fields.lng ?? '').trim();
+      if (!latRaw && !lngRaw) return '';
+      const lat = Number(latRaw); const lng = Number(lngRaw);
+      if (!latRaw || !lngRaw || !Number.isFinite(lat) || !Number.isFinite(lng)
+        || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        fail('Enter latitude between -90 and 90 and longitude between -180 and 180.');
+      }
+      return `geo:${lat},${lng}`;
+    }
+    case 'vcard': {
+      const name = String(fields.name || '').trim();
+      if (!name) return '';
+      const escape = (v) => String(v).trim().replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/([;,])/g, '\\$1');
+      const lines = ['BEGIN:VCARD', 'VERSION:3.0', `FN:${escape(name)}`];
+      const phone = qrPhone(fields.phone, { required: false });
+      if (phone) lines.push(`TEL:${phone}`);
+      const email = String(fields.email || '').trim();
+      if (email) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail('That email address does not look right.');
+        lines.push(`EMAIL:${escape(email)}`);
+      }
+      if (text) lines.push(`URL:${escape(text)}`);
+      lines.push('END:VCARD');
+      return lines.join('\n');
+    }
+    default:
+      return fail('Choose a QR code type.');
+  }
 }

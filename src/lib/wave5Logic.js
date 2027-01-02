@@ -1,6 +1,7 @@
 // Wave 5 pure logic: text analysis, creator, developer, student and calculator
 // tools plus the new catalogue tools. Everything here is deterministic and
 // covered by scripts/test-tools.mjs. No network, no uploads.
+import { createExactNumberGuard, needsExactNumberPreservation } from './toolLogic.js';
 
 const round2 = (n) => Math.round(n * 100) / 100;
 function num(value, label) {
@@ -127,8 +128,22 @@ export function htmlToMarkdown(html, { linkStyle = 'inline', bullet = '-', keepI
       ...rows.slice(1).map((r) => `| ${pad(r).join(' | ')} |`)];
     return `\n\n${lines.join('\n')}\n\n`;
   });
-  s = s.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_, code) =>
-    `\n\n\`\`\`\n${decodeEntities(code.replace(/<[^>]+>/g, '')).trim()}\n\`\`\`\n\n`);
+  // Code blocks ride through the transforms below as placeholders. The
+  // final whitespace cleanup collapses runs of spaces and blank lines,
+  // which destroyed indentation inside <pre> (Python blocks came out
+  // flat) and its entity decoding ran a second time over code text.
+  const codeBlocks = [];
+  s = s.replace(/[\u0002\u0003]/g, '');
+  s = s.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_, code) => {
+    // Browsers drop one newline right after the opening <pre> tag; the
+    // rest of the text, indentation included, is the code as written.
+    const text = decodeEntities(code.replace(/<[^>]+>/g, ''))
+      .replace(/^\r?\n/, '').replace(/\s+$/, '');
+    const longestRun = Math.max(0, ...(text.match(/`+/g) || []).map((r) => r.length));
+    const fence = '`'.repeat(Math.max(3, longestRun + 1));
+    codeBlocks.push(`${fence}\n${text}\n${fence}`);
+    return `\n\n\u0002${codeBlocks.length - 1}\u0003\n\n`;
+  });
   s = s.replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_, level, inner) =>
     `\n\n${'#'.repeat(Number(level))} ${inner.replace(/<[^>]+>/g, '').trim()}\n\n`);
   s = s.replace(/<img[^>]*>/gi, (tag) => {
@@ -153,12 +168,94 @@ export function htmlToMarkdown(html, { linkStyle = 'inline', bullet = '-', keepI
   s = s.replace(/<a[^>]*href\s*=\s*"([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi, link);
   s = s.replace(/<a[^>]*href\s*=\s*'([^']*)'[^>]*>([\s\S]*?)<\/a>/gi, link);
   s = s.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_, code) => `\`${decodeEntities(code.replace(/<[^>]+>/g, ''))}\``);
-  s = s.replace(/<ol\b([^>]*)>([\s\S]*?)<\/ol>/gi, (_, attrs, inner) => {
-    const start = (attrs.match(/start\s*=\s*["'](\d+)["']/i) || [])[1];
-    let n = Number(start || 1);
-    return inner.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_li, item) => `\n${n++}. ${item.replace(/<[^>]+>/g, '').trim()}`);
-  });
-  s = s.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => `\n${bullet} ${inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}`);
+  // Lists are parsed, not regex-matched: a non-greedy match stops at the
+  // first closing tag, so a nested list used to merge into its parent
+  // item ("- one sub"), a nested ordered list renumbered the parent and
+  // turned the next parent item into a bullet, and items written
+  // without </li> (valid HTML) ran together into one word. Indentation
+  // rides through the whitespace cleanup below as \u0001 placeholders,
+  // restored to spaces at the end.
+  s = s.replace(/\u0001/g, '');
+  const parseList = (str) => {
+    const open = str.match(/^<(ul|ol)\b([^>]*)>/i);
+    if (!open) return null;
+    const type = open[1].toLowerCase();
+    const startAttr = (open[2].match(/start\s*=\s*["']?(-?\d+)/i) || [])[1];
+    let n = type === 'ol' ? Number(startAttr ?? 1) : 1;
+    const items = [];
+    let current = null;
+    let depth = 1;
+    let last = open[0].length;
+    let end = str.length;
+    const tokenRe = /<(\/?)(ul|ol|li)\b[^>]*>/gi;
+    tokenRe.lastIndex = last;
+    let m;
+    while ((m = tokenRe.exec(str))) {
+      const slash = m[1];
+      const name = m[2].toLowerCase();
+      const tokenEnd = m.index + m[0].length;
+      if (name === 'li' && depth === 1) {
+        if (current !== null) current += str.slice(last, m.index);
+        if (slash) {
+          if (current !== null) { items.push(current); current = null; }
+        } else {
+          if (current !== null) items.push(current);
+          current = '';
+        }
+      } else if ((name === 'ul' || name === 'ol') && slash && depth === 1) {
+        if (current !== null) { current += str.slice(last, m.index); items.push(current); current = null; }
+        end = tokenEnd;
+        last = tokenEnd;
+        break;
+      } else {
+        // Nested list tags and their items stay raw for the recursion.
+        if (name === 'ul' || name === 'ol') depth += slash ? -1 : 1;
+        if (current !== null) current += str.slice(last, tokenEnd);
+      }
+      last = tokenEnd;
+    }
+    if (end === str.length && current !== null) {
+      items.push(current + str.slice(last));
+    }
+    const lines = [];
+    for (const raw of items) {
+      const marker = type === 'ol' ? `${n++}. ` : `${bullet} `;
+      let label = '';
+      const nested = [];
+      let restRaw = raw;
+      for (;;) {
+        const idx = restRaw.search(/<(ul|ol)\b[^>]*>/i);
+        if (idx === -1) { label += ` ${restRaw}`; break; }
+        label += ` ${restRaw.slice(0, idx)}`;
+        const parsed = parseList(restRaw.slice(idx));
+        if (parsed.md) nested.push(parsed.md);
+        restRaw = restRaw.slice(idx + parsed.end);
+      }
+      label = label.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      lines.push((marker + label).trimEnd());
+      const pad = '\u0001'.repeat(marker.length);
+      for (const md of nested) {
+        for (const line of md.split('\n')) lines.push(pad + line);
+      }
+    }
+    return { md: lines.join('\n'), end };
+  };
+  {
+    let outLists = '';
+    let rest = s;
+    for (;;) {
+      const idx = rest.search(/<(ul|ol)\b[^>]*>/i);
+      if (idx === -1) { outLists += rest; break; }
+      outLists += rest.slice(0, idx);
+      const parsed = parseList(rest.slice(idx));
+      outLists += `\n\n${parsed.md}\n\n`;
+      rest = rest.slice(idx + parsed.end);
+    }
+    s = outLists;
+  }
+  // Stray items outside any list, closed or not.
+  s = s.replace(/<li[^>]*>([\s\S]*?)(?=<li\b|<\/li>|$)/gi,
+    (_, inner) => `\n${bullet} ${inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()}`);
   s = s.replace(/<blockquote[^>]*>([\s\S]*?)<\/blockquote>/gi, (_, inner) =>
     `\n\n${inner.replace(/<[^>]+>/g, '').trim().split('\n').map((l) => `> ${l.trim()}`).join('\n')}\n\n`);
   s = s.replace(/<br\s*\/?>/gi, '\n');
@@ -167,7 +264,8 @@ export function htmlToMarkdown(html, { linkStyle = 'inline', bullet = '-', keepI
   s = s.replace(/<[^>]+>/g, '');
   s = decodeEntities(s);
   const out = s.split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trimEnd()).join('\n')
-    .replace(/\n{3,}/g, '\n\n').trim();
+    .replace(/\n{3,}/g, '\n\n').trim().replace(/\u0001/g, ' ')
+    .replace(/\u0002(\d+)\u0003/g, (_, i) => codeBlocks[Number(i)]);
   return references.length ? `${out}\n\n${references.map((href, i) => `[${i + 1}]: ${href}`).join('\n')}` : out;
 }
 
@@ -291,15 +389,24 @@ export function searchEmojis(query = '') {
 /* ---------------- SQL formatter (basic) ---------------- */
 
 export function formatSql(sql, { keywordCase = 'upper', indent = 2, columnsPerLine = true } = {}) {
-  const input = String(sql || '').trim();
+  // \u0001 to \u0003 are the placeholder markers below, so literal copies
+  // in the pasted query must not survive to be mistaken for parked text.
+  const input = String(sql || '').replace(/[\u0001-\u0003]/g, '').trim();
   if (!input) throw new Error('Paste a SQL query first.');
   if (!['upper', 'lower'].includes(keywordCase)) throw new Error('Choose uppercase or lowercase keywords.');
   const pad = ' '.repeat(Math.min(8, Math.max(0, Math.floor(Number(indent) || 0))));
   const strings = [];
-  // Park quoted text and comments first. Collapsing whitespace would turn a
-  // -- line comment into a comment over the rest of the query.
+  // Park quoted text and comments first. A -- line comment also leaves a
+  // \u0003 break marker behind: whitespace collapsing and clause splitting
+  // must never pull the code after it onto the comment's line, or that
+  // code would be commented out when the comment is restored ("SELECT
+  // -- name" followed by "age" used to lose the age column entirely).
   let s = input.replace(/'(?:[^']|'')*'|"(?:[^"]|"")*"|`[^`]*`|--[^\n]*|\/\*[\s\S]*?\*\//g,
-    (m) => { strings.push(m); return `\u0001${strings.length - 1}\u0002`; });
+    (m) => {
+      const lineComment = m.startsWith('--');
+      strings.push(lineComment ? m.trimEnd() : m);
+      return `\u0001${strings.length - 1}\u0002${lineComment ? '\u0003' : ''}`;
+    });
   s = s.replace(/\s+/g, ' ').trim();
   const keywords = ['SELECT', 'WHERE', 'GROUP BY', 'HAVING', 'ORDER BY', 'LIMIT', 'OFFSET',
     'INNER JOIN', 'LEFT JOIN', 'RIGHT JOIN', 'FULL JOIN', 'ON', 'UNION ALL',
@@ -314,14 +421,28 @@ export function formatSql(sql, { keywordCase = 'upper', indent = 2, columnsPerLi
     s = s.replace(new RegExp(`${guard}\\b${kw.replace(' ', '\\s+')}\\b`, 'gi'), `\n${kw}`);
   }
   s = s.replace(/^\n/, '');
-  // Indent comma lists inside the SELECT line.
+  // The break marker becomes a real line break now that clause keywords
+  // have had their chance to start lines of their own.
+  s = s.replace(/\u0003[ \t]*/g, '\n');
+  // Indent comma lists inside the SELECT line. Code that resumes after a
+  // line comment is indented as a continuation, unless it starts a clause.
+  const clauseStart = /^(SELECT|FROM|WHERE|GROUP BY|HAVING|ORDER BY|LIMIT|OFFSET|INNER JOIN|LEFT JOIN|RIGHT JOIN|FULL JOIN|JOIN|ON|UNION ALL|UNION|INSERT INTO|VALUES|UPDATE|SET|DELETE FROM|CREATE TABLE)\b/;
+  let afterLineComment = false;
   s = s.split('\n').map((line) => {
+    if (!line.trim()) return line;
+    const commentAtEnd = /\u0001(\d+)\u0002$/.exec(line.trimEnd());
+    const endsWithLineComment = Boolean(commentAtEnd && strings[Number(commentAtEnd[1])]?.startsWith('--'));
+    let formatted = line;
     if (line.startsWith('SELECT ')) {
       const cols = line.slice(7).split(',').map((c) => c.trim()).filter(Boolean);
-      return columnsPerLine && cols.length > 1 ? `SELECT\n${pad}${cols.join(`,\n${pad}`)}` : line;
+      formatted = columnsPerLine && cols.length > 1 ? `SELECT\n${pad}${cols.join(`,\n${pad}`)}` : line;
+    } else if (/^(AND|OR) /.test(line)) {
+      formatted = `${pad}${line}`;
+    } else if (afterLineComment && !clauseStart.test(line.trimStart())) {
+      formatted = pad + line.trimStart();
     }
-    if (/^(AND|OR) /.test(line)) return `${pad}${line}`;
-    return line;
+    afterLineComment = endsWithLineComment;
+    return formatted;
   }).join('\n');
   if (keywordCase === 'lower') {
     s = s.replace(/^(\s*)(SELECT|FROM|WHERE|GROUP BY|HAVING|ORDER BY|LIMIT|OFFSET|INNER JOIN|LEFT JOIN|RIGHT JOIN|FULL JOIN|JOIN|ON|UNION ALL|UNION|INSERT INTO|VALUES|UPDATE|SET|DELETE FROM|CREATE TABLE|AND|OR)\b/gm,
@@ -334,11 +455,66 @@ export function formatSql(sql, { keywordCase = 'upper', indent = 2, columnsPerLi
 
 /* ---------------- XML formatter ---------------- */
 
+// Split XML into text, tag, comment, processing-instruction, CDATA and
+// DOCTYPE tokens. A DOCTYPE internal subset ([ ... ]) holds declarations
+// with their own closing >, and quoted values inside it can contain > or
+// ], so the subset is scanned as one token instead of ending the DOCTYPE
+// at the first declaration. Unterminated constructs throw rather than
+// being silently dropped from the output.
+function xmlTokens(input) {
+  const tokens = [];
+  const failXml = () => { throw new Error('That does not look like valid XML.'); };
+  let i = 0;
+  while (i < input.length) {
+    if (input[i] !== '<') {
+      const next = input.indexOf('<', i);
+      tokens.push(input.slice(i, next === -1 ? input.length : next));
+      i = next === -1 ? input.length : next;
+      continue;
+    }
+    const closer = input.startsWith('<?', i) ? '?>'
+      : input.startsWith('<!--', i) ? '-->'
+        : input.startsWith('<![CDATA[', i) ? ']]>' : '';
+    if (closer) {
+      const end = input.indexOf(closer, i + 2);
+      if (end === -1) failXml();
+      tokens.push(input.slice(i, end + closer.length));
+      i = end + closer.length;
+      continue;
+    }
+    const isDoctype = /^<!DOCTYPE/i.test(input.slice(i, i + 9));
+    let j = i + 1;
+    let quote = '';
+    let inSubset = false;
+    while (j < input.length) {
+      const ch = input[j];
+      if (quote) { if (ch === quote) quote = ''; j += 1; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; j += 1; continue; }
+      if (isDoctype && ch === '[') { inSubset = true; j += 1; continue; }
+      if (isDoctype && inSubset && ch === ']') { inSubset = false; j += 1; continue; }
+      if (isDoctype && inSubset && (input.startsWith('<!--', j) || input.startsWith('<?', j))) {
+        // A comment or instruction inside the subset can hold ] or quotes.
+        const innerCloser = input.startsWith('<!--', j) ? '-->' : '?>';
+        const end = input.indexOf(innerCloser, j + 2);
+        if (end === -1) failXml();
+        j = end + innerCloser.length;
+        continue;
+      }
+      if (ch === '>' && !inSubset) break;
+      j += 1;
+    }
+    if (j >= input.length) failXml();
+    tokens.push(input.slice(i, j + 1));
+    i = j + 1;
+  }
+  return tokens;
+}
+
 export function formatXml(xml, { indent = 2, minify = false } = {}) {
   const input = String(xml || '').trim();
   if (!input) throw new Error('Paste some XML first.');
   const unit = indent === 'tab' ? '\t' : ' '.repeat(Math.min(8, Math.max(0, Math.floor(Number(indent) || 0))));
-  const tokens = input.match(/<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>|<!\[CDATA\[[\s\S]*?\]\]>|<(?:[^>"']|"[^"]*"|'[^']*')+>|[^<]+/gi) || [];
+  const tokens = xmlTokens(input);
   const lines = [];
   const stack = [];
   let depth = 0;
@@ -383,20 +559,63 @@ export function formatXml(xml, { indent = 2, minify = false } = {}) {
 
 /* ---------------- YAML to JSON (basic subset, honest limits) ---------------- */
 
-function yamlScalar(raw) {
+// Drop a trailing " # comment" only when the # sits outside quotes, so a
+// quoted value like "a # b" (or a flow item holding one) is kept whole
+// instead of being cut at the #. A # with no space before it (a URL
+// fragment, "value#tag") is part of the value, never a comment. A quote
+// only opens a quoted scalar where one can start (value start, or after
+// [ { , :), so an apostrophe in a plain word like it's opens nothing.
+function stripYamlComment(value) {
+  let quote = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (quote === '"') {
+      if (ch === '\\') i += 1;
+      else if (ch === '"') quote = '';
+    } else if (quote === "'") {
+      if (ch === "'" && value[i + 1] === "'") i += 1; // '' is an escaped quote
+      else if (ch === "'") quote = '';
+    } else if ((ch === '"' || ch === "'")
+      && (i === 0 || /[\s[{,:]/.test(value[i - 1]))) {
+      quote = ch;
+    } else if (ch === '#' && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trimEnd();
+    }
+  }
+  return value;
+}
+
+// YAML mapping keys must be unique. Assigning a repeated key would keep
+// only the last value and silently drop the first, so a typo in a config
+// file (two "port:" lines, say) converted without any warning. Report
+// the duplicate instead. defineProperty also keeps a "__proto__" key as
+// a real entry, where plain assignment would set the prototype and the
+// key would vanish from the JSON output.
+function setYamlKey(obj, key, value) {
+  if (Object.prototype.hasOwnProperty.call(obj, key)) {
+    throw new Error(`Duplicate key "${key}" in the same mapping. YAML keys must be unique, so remove or rename one of them.`);
+  }
+  Object.defineProperty(obj, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+function yamlScalar(raw, guard) {
   const v = raw.trim();
   if (v === '' || v === '~' || /^null$/i.test(v)) return null;
   if (/^true$/i.test(v)) return true;
   if (/^false$/i.test(v)) return false;
-  if (/^-?\d+$/.test(v)) return parseInt(v, 10);
-  if (/^-?\d+\.\d+$/.test(v)) return parseFloat(v);
+  if (/^-?\d+$/.test(v) || /^-?\d+\.\d+$/.test(v)) {
+    // Long IDs keep every digit instead of rounding as a double.
+    const normalized = v.replace(/^(-?)0+(?=\d)/, '$1');
+    if (needsExactNumberPreservation(normalized)) return guard.sentinelFor(normalized);
+    return v.includes('.') ? parseFloat(v) : parseInt(v, 10);
+  }
   if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
     try { return v.startsWith('"') ? JSON.parse(v) : v.slice(1, -1).replace(/''/g, "'"); }
     catch { return v.slice(1, -1); }
   }
   if (v.startsWith('[') && v.endsWith(']')) {
     const inner = v.slice(1, -1).trim();
-    return inner ? splitYamlFlow(inner).map(yamlScalar) : [];
+    return inner ? splitYamlFlow(inner).map((item) => yamlScalar(item, guard)) : [];
   }
   if (v.startsWith('{') && v.endsWith('}')) {
     const inner = v.slice(1, -1).trim();
@@ -404,7 +623,8 @@ function yamlScalar(raw) {
     if (inner) for (const pair of splitYamlFlow(inner)) {
       const idx = pair.indexOf(':');
       if (idx === -1) throw new Error(`Could not read "${pair.trim()}" in the flow mapping.`);
-      obj[pair.slice(0, idx).trim()] = yamlScalar(pair.slice(idx + 1));
+      setYamlKey(obj, pair.slice(0, idx).trim().replace(/^["']|["']$/g, ''),
+        yamlScalar(pair.slice(idx + 1), guard));
     }
     return obj;
   }
@@ -435,6 +655,7 @@ export function yamlToJson(text, { indent = 2, sortKeys = false } = {}) {
   if (/(?:^|[\s:\-[{,])[&*][A-Za-z0-9_-]+(?=[\s\]}]|$)/m.test(raw) || /(?:^|[\s:\-[{,])!!\w+/m.test(raw)) {
     throw new Error('YAML anchors, aliases and tags are not supported by this basic converter.');
   }
+  const guard = createExactNumberGuard(raw);
   const lines = [];
   for (const line of raw.split('\n')) {
     if (!line.trim() || line.trim().startsWith('#')) continue;
@@ -448,7 +669,7 @@ export function yamlToJson(text, { indent = 2, sortKeys = false } = {}) {
       const list = [];
       while (pos < lines.length && lines[pos].indent === indent
         && (lines[pos].content.startsWith('- ') || lines[pos].content === '-')) {
-        const rest = lines[pos].content.slice(1).trim();
+        const rest = stripYamlComment(lines[pos].content.slice(1).trim()).trim();
         if (!rest) {
           pos += 1;
           list.push(pos < lines.length && lines[pos].indent > indent ? parseBlock(lines[pos].indent) : null);
@@ -457,7 +678,7 @@ export function yamlToJson(text, { indent = 2, sortKeys = false } = {}) {
           lines[pos] = { indent: indent + 2, content: rest };
           list.push(parseBlock(indent + 2));
         } else {
-          list.push(yamlScalar(rest));
+          list.push(yamlScalar(rest, guard));
           pos += 1;
         }
       }
@@ -468,21 +689,23 @@ export function yamlToJson(text, { indent = 2, sortKeys = false } = {}) {
       const match = lines[pos].content.match(/^([^:]+):(?:\s+(.*))?$/);
       if (!match) throw new Error(`Could not read line "${lines[pos].content}". Expected "key: value".`);
       const key = match[1].trim().replace(/^["']|["']$/g, '');
-      const value = (match[2] || '').trim();
+      const value = stripYamlComment((match[2] || '').trim()).trim();
       pos += 1;
+      let parsed;
       if (value === '|' || value === '>') {
         const block = [];
         while (pos < lines.length && lines[pos].indent > indent) { block.push(lines[pos].content); pos += 1; }
-        obj[key] = value === '|' ? block.join('\n') : block.join(' ');
+        parsed = value === '|' ? block.join('\n') : block.join(' ');
       } else if (value) {
-        obj[key] = yamlScalar(value.replace(/\s+#.*$/, ''));
+        parsed = yamlScalar(value, guard);
       } else if (pos < lines.length && lines[pos].indent > indent) {
-        obj[key] = parseBlock(lines[pos].indent);
+        parsed = parseBlock(lines[pos].indent);
       } else if (pos < lines.length && lines[pos].indent === indent && lines[pos].content.startsWith('- ')) {
-        obj[key] = parseBlock(indent);
+        parsed = parseBlock(indent);
       } else {
-        obj[key] = null;
+        parsed = null;
       }
+      setYamlKey(obj, key, parsed);
     }
     return obj;
   }
@@ -495,7 +718,7 @@ export function yamlToJson(text, { indent = 2, sortKeys = false } = {}) {
     result = sort(result);
   }
   const spaces = indent === 'compact' ? 0 : Math.min(8, Math.max(0, Math.floor(Number(indent) || 0)));
-  return JSON.stringify(result, null, spaces || undefined);
+  return guard.restore(JSON.stringify(result, null, spaces || undefined));
 }
 
 /* ---------------- Attendance calculator ---------------- */
@@ -624,21 +847,27 @@ export function citation({ type = 'book', authors = '', title = '', year = '', p
   const cleanTitle = t.replace(/\.+$/, '');
   const sentenceTitle = cleanTitle.charAt(0).toUpperCase() + cleanTitle.slice(1);
   const stripDot = (v) => String(v).trim().replace(/\.+$/, '');
+  // Add the closing full stop only when the text does not already end with
+  // one, so "et al." and a title ending in "?" never gain a second mark
+  // ("et al.. Tools", '"What is this?."').
+  const endSentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
+  const mlaLead = endSentence(mlaAuthors(authorList));
+  const quotedTitle = `"${endSentence(cleanTitle)}"`;
   let apa; let mla;
   if (type === 'book') {
     if (!String(publisher).trim()) throw new Error('Add the publisher for a book citation.');
-    apa = `${apaAuthors(authorList)} (${y}). ${sentenceTitle}. ${stripDot(publisher)}.`;
-    mla = `${mlaAuthors(authorList)}. ${cleanTitle}. ${stripDot(publisher)}, ${y}.`;
+    apa = `${apaAuthors(authorList)} (${y}). ${endSentence(sentenceTitle)} ${stripDot(publisher)}.`;
+    mla = `${mlaLead} ${endSentence(cleanTitle)} ${stripDot(publisher)}, ${y}.`;
   } else if (type === 'journal') {
     if (!String(journal).trim()) throw new Error('Add the journal name for a journal citation.');
     const vol = String(volume).trim(); const pg = String(pages).trim(); const iss = String(issue).trim();
-    apa = `${apaAuthors(authorList)} (${y}). ${sentenceTitle}. ${stripDot(journal)}${vol ? `, ${vol}` : ''}${iss ? `(${iss})` : ''}${pg ? `, ${pg}` : ''}.${cleanDoi ? ` https://doi.org/${cleanDoi}` : ''}`;
-    mla = `${mlaAuthors(authorList)}. "${t}." ${String(journal).trim()}${vol ? `, vol. ${vol}` : ''}${iss ? `, no. ${iss}` : ''}, ${y}${pg ? `, pp. ${pg}` : ''}${cleanDoi ? `, doi:${cleanDoi}` : ''}.`;
+    apa = `${apaAuthors(authorList)} (${y}). ${endSentence(sentenceTitle)} ${stripDot(journal)}${vol ? `, ${vol}` : ''}${iss ? `(${iss})` : ''}${pg ? `, ${pg}` : ''}.${cleanDoi ? ` https://doi.org/${cleanDoi}` : ''}`;
+    mla = `${mlaLead} ${quotedTitle} ${stripDot(journal)}${vol ? `, vol. ${vol}` : ''}${iss ? `, no. ${iss}` : ''}, ${y}${pg ? `, pp. ${pg}` : ''}${cleanDoi ? `, doi:${cleanDoi}` : ''}.`;
   } else if (type === 'website') {
     if (!String(url).trim()) throw new Error('Add the page URL for a website citation.');
     const site = String(publisher).trim();
-    apa = `${apaAuthors(authorList)} (${y || 'n.d.'}). ${sentenceTitle}${site ? `. ${site}` : ''}. ${String(url).trim()}`;
-    mla = `${mlaAuthors(authorList)}. "${t}." ${site ? `${site}, ` : ''}${y ? `${y}, ` : ''}${String(url).trim()}.`;
+    apa = `${apaAuthors(authorList)} (${y || 'n.d.'}). ${endSentence(sentenceTitle)}${site ? ` ${stripDot(site)}.` : ''} ${String(url).trim()}`;
+    mla = `${mlaLead} ${quotedTitle} ${site ? `${site}, ` : ''}${y ? `${y}, ` : ''}${String(url).trim()}.`;
   } else {
     throw new Error('Choose book, journal article or website.');
   }
@@ -679,26 +908,41 @@ export function convertTimeZone({ dateTime, fromZone, toZone, hour12 = true } = 
     || check.getUTCHours() !== h || check.getUTCMinutes() !== mi) {
     throw new Error('That date does not exist. Check the day and month.');
   }
-  let utc = wallAsUtc - zoneOffsetMs(new Date(wallAsUtc), fromZone);
-  utc = wallAsUtc - zoneOffsetMs(new Date(utc), fromZone);
-  const instant = new Date(utc);
-  // A wall time inside a spring-forward gap does not exist in that zone.
-  // Detect it by converting back: the wall clock reading would differ.
+  // A wall time can match zero instants (the spring-forward gap), one
+  // instant (the normal case) or two (the repeated fall-back hour).
+  // Guessing one offset and refining it lands on whichever occurrence
+  // the guess happens to favour: west of UTC that is the first, but in
+  // Sydney, Auckland or London it is the second, an hour late, while
+  // the warning still claimed the first. So collect every offset in
+  // effect around the wall time, build the candidate instant for each,
+  // keep the candidates whose wall clock reading really is the time
+  // asked for, and use the earliest.
   const wallOf = (date) => date.getTime() + zoneOffsetMs(date, fromZone);
-  if (wallOf(instant) !== wallAsUtc) {
+  const offsets = new Set();
+  const queue = [-36, -18, 0, 18, 36]
+    .map((hours) => zoneOffsetMs(new Date(wallAsUtc + hours * 3600000), fromZone));
+  while (queue.length) {
+    const offset = queue.pop();
+    if (offsets.has(offset)) continue;
+    offsets.add(offset);
+    // The offset at a candidate instant may be one the samples missed
+    // (a transition between samples), so feed it back in as well.
+    queue.push(zoneOffsetMs(new Date(wallAsUtc - offset), fromZone));
+  }
+  const candidates = [...offsets]
+    .map((offset) => wallAsUtc - offset)
+    .filter((candidate) => wallOf(new Date(candidate)) === wallAsUtc)
+    .sort((a, b) => a - b);
+  if (!candidates.length) {
     throw new Error('That time does not exist in the from time zone, because the clocks jump forward over it that day. Pick a time an hour earlier or later.');
   }
+  const utc = candidates[0];
+  const instant = new Date(utc);
   // A wall time in the repeated fall-back hour happens twice. Keep the
   // first occurrence and say so, instead of silently choosing.
-  let warning = '';
-  for (const shift of [-3 * 3600000, 3 * 3600000]) {
-    const otherOffset = zoneOffsetMs(new Date(utc + shift), fromZone);
-    const alternative = wallAsUtc - otherOffset;
-    if (alternative !== utc && wallOf(new Date(alternative)) === wallAsUtc) {
-      warning = 'That local time happens twice that day because the clocks go back. This uses the first occurrence.';
-      break;
-    }
-  }
+  const warning = candidates.length > 1
+    ? 'That local time happens twice that day because the clocks go back. This uses the first occurrence.'
+    : '';
   const format = (timeZone) => new Intl.DateTimeFormat('en-GB', {
     timeZone, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
     hour: 'numeric', minute: '2-digit', hour12: Boolean(hour12), timeZoneName: 'short',
@@ -738,8 +982,13 @@ export function numberBase(value, fromBase = 10, { group = false } = {}) {
   };
   let intValue = 0n;
   for (const ch of intPart || '0') intValue = intValue * BigInt(base) + BigInt(digitValue(ch));
-  let fraction = 0;
-  [...fracPart].forEach((ch, i) => { fraction += digitValue(ch) / base ** (i + 1); });
+  // Keep the fraction as an exact rational. A float both loses digits on
+  // long fractions and made the render below truncate at 12 digits, even
+  // though the tool promises results rounded to 12 digits (0.1 in binary
+  // came out as 0.000110011001 instead of 0.000110011010).
+  let fracNumerator = 0n;
+  for (const ch of fracPart) fracNumerator = fracNumerator * BigInt(base) + BigInt(digitValue(ch));
+  const fracDenominator = BigInt(base) ** BigInt(fracPart.length);
   const grouped = (text, size, sep = ' ') => {
     if (!group) return text;
     const [whole, frac] = text.split('.');
@@ -748,21 +997,26 @@ export function numberBase(value, fromBase = 10, { group = false } = {}) {
     return chunks.join(sep) + (frac ? `.${frac}` : '');
   };
   const render = (toBase, upper = false) => {
-    let out = intValue.toString(toBase);
+    let whole = intValue;
+    let fracDigits = '';
     if (fracPart) {
-      let f = fraction; let fracDigits = '';
-      for (let i = 0; i < 12 && f > 0; i += 1) {
-        f *= toBase;
-        const digit = Math.floor(f);
-        fracDigits += digits[digit];
-        f -= digit;
-      }
-      fracDigits = fracDigits.replace(/0+$/, '');
-      if (fracDigits) out += `.${fracDigits}`;
+      // Round half up at the 12th fraction digit, exactly: scale the
+      // rational by toBase^12 and compare twice the remainder with the
+      // denominator. Rounding up can carry into the whole part, so
+      // 0.9999999999999 becomes 1, not 0.999999999999.
+      const scale = BigInt(toBase) ** 12n;
+      const scaled = fracNumerator * scale;
+      let quotient = scaled / fracDenominator;
+      if ((scaled % fracDenominator) * 2n >= fracDenominator) quotient += 1n;
+      if (quotient === scale) { whole += 1n; quotient = 0n; }
+      fracDigits = quotient.toString(toBase).padStart(12, '0').replace(/0+$/, '');
     }
+    let out = whole.toString(toBase) + (fracDigits ? `.${fracDigits}` : '');
     if (upper) out = out.toUpperCase();
     const size = toBase === 2 ? 4 : toBase === 16 ? 2 : 3;
-    return sign + grouped(out, size, toBase === 10 ? ',' : ' ');
+    // A value that rounds to zero is not negative zero.
+    const effectiveSign = whole === 0n && !fracDigits ? '' : sign;
+    return effectiveSign + grouped(out, size, toBase === 10 ? ',' : ' ');
   };
   return {
     binary: render(2), octal: render(8),
@@ -937,44 +1191,222 @@ export function dataUrlInfo(input) {
 export function minifyCss(css) {
   const input = String(css || '');
   if (!input.trim()) throw new Error('Paste some CSS first.');
-  const strings = [];
-  let s = input.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g, (m) => { strings.push(m); return `\u0001${strings.length - 1}\u0002`; });
-  s = s.replace(/\/\*[\s\S]*?\*\//g, '');
-  // Park calc-like functions: CSS requires spaces around + and - inside
-  // calc(), so the general space removal below would break them. Scan once,
-  // tracking bracket depth, so nested functions stay inside the outer one.
-  const calcs = [];
-  let parked = '';
+  // One-pass tokenizer, so whichever of a string, comment or url() starts
+  // first wins: a quote inside a comment (/* don't */) or a comment marker
+  // inside a string can never swallow the rules between them, and an
+  // unquoted data URI keeps its ; , and : characters untouched. Each token
+  // remembers whether whitespace (or a dropped comment) preceded it, because
+  // that whitespace is sometimes the meaning: ".card :hover" targets a
+  // hovered descendant, ".card:hover" targets the card itself.
+  const tokens = [];
   let i = 0;
-  while (i < s.length) {
-    const match = /^(calc|min|max|clamp)\(/i.exec(s.slice(i));
-    if (match && (i === 0 || !/[\w-]/.test(s[i - 1]))) {
-      let depth = 1;
-      let j = i + match[0].length;
-      while (j < s.length && depth > 0) {
-        if (s[j] === '(') depth += 1;
-        else if (s[j] === ')') depth -= 1;
-        j += 1;
-      }
-      if (depth === 0) {
-        const body = s.slice(i, j).replace(/\s+/g, ' ')
-          .replace(/\s*([,*/])\s*/g, '$1').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
-        calcs.push(body);
-        parked += `\u0003${calcs.length - 1}\u0004`;
-        i = j;
+  let spaceBefore = false;
+  const push = (type, value) => { tokens.push({ type, value, spaceBefore }); spaceBefore = false; };
+  const isNameStart = (ch) => /[A-Za-z_]/.test(ch) || ch.charCodeAt(0) >= 128;
+  const isNameChar = (ch) => /[A-Za-z0-9_-]/.test(ch) || ch.charCodeAt(0) >= 128;
+  const scanName = (start) => {
+    let j = start;
+    while (j < input.length) {
+      const ch = input[j];
+      if (ch === '\\') {
+        // A hex escape may end with one whitespace terminator that belongs
+        // to the escape, not to the separator after the name.
+        let k = j + 1;
+        let hex = 0;
+        while (k < input.length && hex < 6 && /[0-9A-Fa-f]/.test(input[k])) { k += 1; hex += 1; }
+        if (hex > 0) { if (/\s/.test(input[k] || '')) k += 1; j = k; }
+        else j = Math.min(input.length, j + 2);
         continue;
       }
+      if (!isNameChar(ch)) break;
+      j += 1;
     }
-    parked += s[i];
-    i += 1;
+    return j;
+  };
+  const scanString = (start) => {
+    const quote = input[start];
+    let j = start + 1;
+    while (j < input.length) {
+      const ch = input[j];
+      if (ch === '\\') { j += 2; continue; }
+      if (ch === quote) return j + 1;
+      if (ch === '\n' || ch === '\r' || ch === '\f') break;
+      j += 1;
+    }
+    throw new Error('A string is never closed. Check your quotes and try again.');
+  };
+  while (i < input.length) {
+    const ch = input[i];
+    if (/\s/.test(ch)) { spaceBefore = true; i += 1; continue; }
+    if (ch === '/' && input[i + 1] === '*') {
+      const end = input.indexOf('*/', i + 2);
+      const stop = end === -1 ? input.length : end + 2;
+      // A dropped comment still separates tokens: div/**/span is two type
+      // selectors, never the single name divspan. /*! licence comments are
+      // kept, as other minifiers keep them.
+      if (input.startsWith('/*!', i) && end !== -1) push('comment', input.slice(i, stop));
+      else spaceBefore = true;
+      i = stop; continue;
+    }
+    if (ch === '"' || ch === "'") { const end = scanString(i); push('string', input.slice(i, end)); i = end; continue; }
+    if ((ch === '@' || ch === '#' || ch === '.')
+      && (isNameStart(input[i + 1] || '') || isNameChar(input[i + 1] || '') || input[i + 1] === '\\')
+      && !(ch === '.' && /[0-9]/.test(input[i + 1] || ''))) {
+      const end = scanName(i + 1); push('word', input.slice(i, end)); i = end; continue;
+    }
+    const number = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(input.slice(i));
+    if (number && (/[0-9.]/.test(ch) || ((ch === '+' || ch === '-') && /[0-9.]/.test(input[i + 1] || '')))) {
+      let end = i + number[0].length;
+      if (input[end] === '%') end += 1;
+      else if (isNameStart(input[end] || '') || input[end] === '\\') end = scanName(end);
+      push('word', input.slice(i, end)); i = end; continue;
+    }
+    if (isNameStart(ch) || ch === '\\'
+      || (ch === '-' && (isNameStart(input[i + 1] || '') || input[i + 1] === '-' || input[i + 1] === '\\'))) {
+      const end = scanName(i);
+      const name = input.slice(i, end);
+      if (input[end] === '(') {
+        if (name.toLowerCase() === 'url') {
+          let j = end + 1;
+          while (j < input.length && /\s/.test(input[j])) j += 1;
+          let value;
+          if (input[j] === '"' || input[j] === "'") {
+            const strEnd = scanString(j);
+            let k = strEnd;
+            while (k < input.length && /\s/.test(input[k])) k += 1;
+            if (input[k] !== ')') throw new Error('A url(...) is never closed. Check the closing bracket and try again.');
+            value = `${name}(${input.slice(j, strEnd)})`; i = k + 1;
+          } else {
+            let k = j;
+            while (k < input.length && input[k] !== ')') { if (input[k] === '\\') k += 1; k += 1; }
+            if (k >= input.length) throw new Error('A url(...) is never closed. Check the closing bracket and try again.');
+            value = `${name}(${input.slice(j, k).trim()})`; i = k + 1;
+          }
+          push('url', value); continue;
+        }
+        push('func', `${name}(`); i = end + 1; continue;
+      }
+      push('word', name); i = end; continue;
+    }
+    push(ch, ch); i += 1;
   }
-  s = parked;
-  s = s.replace(/\s+/g, ' ');
-  s = s.replace(/\s*([{}:;,>~+])\s*/g, '$1');
-  s = s.replace(/;}/g, '}').replace(/:\s*0(px|em|rem|%|vh|vw|s|ms)\b/g, ':0');
-  s = s.trim();
-  s = s.replace(/\u0003(\d+)\u0004/g, (_, n) => calcs[Number(n)]);
-  s = s.replace(/\u0001(\d+)\u0002/g, (_, n) => strings[Number(n)]);
+  // Annotate segments (the tokens before a top-level { ; or }) so a colon
+  // can be told apart by job: declaration colon, selector pseudo-class,
+  // media feature. Math functions are tracked because CSS requires spaces
+  // around + and - inside calc() and friends, including when a sum hides
+  // in a var() fallback inside the calc().
+  const MATH_FUNCS = new Set(['calc', 'min', 'max', 'clamp', 'round', 'mod', 'rem',
+    'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'pow', 'sqrt', 'hypot',
+    'log', 'exp', 'abs', 'sign']);
+  const segments = [];
+  let segment = { tokens: [], terminator: null, kind: 'declaration', property: '', custom: false, colon: null };
+  segments.push(segment);
+  const funcStack = [];
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (const tok of tokens) {
+    tok.parenDepth = parenDepth;
+    tok.bracketDepth = bracketDepth;
+    tok.inMath = funcStack.some((name) => MATH_FUNCS.has(name));
+    tok.segment = segment;
+    if ((tok.type === '{' || tok.type === ';' || tok.type === '}') && parenDepth === 0 && bracketDepth === 0) {
+      segment.terminator = tok;
+      segment = { tokens: [], terminator: null, kind: 'declaration', property: '', custom: false, colon: null };
+      segments.push(segment);
+      continue;
+    }
+    segment.tokens.push(tok);
+    if (tok.type === 'func') { funcStack.push(tok.value.slice(0, -1).toLowerCase()); parenDepth += 1; }
+    else if (tok.type === '(') { funcStack.push(''); parenDepth += 1; }
+    else if (tok.type === ')') { funcStack.pop(); parenDepth = Math.max(0, parenDepth - 1); }
+    else if (tok.type === '[') bracketDepth += 1;
+    else if (tok.type === ']') bracketDepth = Math.max(0, bracketDepth - 1);
+  }
+  for (const seg of segments) {
+    const meaningful = seg.tokens.filter((t) => t.type !== 'comment');
+    seg.first = meaningful[0] || null;
+    if (seg.terminator?.type === '{') seg.kind = 'prelude';
+    else if (seg.first?.type === 'word' && seg.first.value.startsWith('@')) seg.kind = 'statement';
+    else seg.kind = 'declaration';
+    if (seg.kind !== 'declaration') continue;
+    const colonIndex = seg.tokens.findIndex((t) => t.type === ':' && t.parenDepth === 0 && t.bracketDepth === 0);
+    if (colonIndex === -1) continue;
+    const before = seg.tokens.slice(0, colonIndex).filter((t) => t.type !== 'comment');
+    const propertyTok = before.length === 1 && before[0].type === 'word' ? before[0]
+      : before.length === 2 && before[0].type === '*' && before[1].type === 'word' ? before[1] : null;
+    if (!propertyTok || !/^(--|-?[A-Za-z_])/.test(propertyTok.value)) continue;
+    seg.property = propertyTok.value.toLowerCase();
+    seg.colon = seg.tokens[colonIndex];
+    seg.colon.isDeclarationColon = true;
+    const valueToks = seg.tokens.slice(colonIndex + 1);
+    if (seg.property.startsWith('--') && before.length === 1) {
+      // A custom property value is a token stream substituted elsewhere, so
+      // its internal spaces are preserved: --gap: 1rem + 2vw must keep the
+      // spaces for calc(var(--gap)), and --toggle: ; (a single space, the
+      // space-toggle trick) must not collapse to an empty value.
+      seg.custom = true;
+      for (const t of valueToks) t.isCustomValue = true;
+      if (!valueToks.some((t) => t.type !== 'comment') && seg.terminator) seg.terminator.keepSpaceBefore = true;
+    }
+    const tail = valueToks.filter((t) => t.type !== 'comment');
+    if (tail.length >= 2 && tail[tail.length - 2].type === '!'
+      && tail[tail.length - 1].type === 'word' && tail[tail.length - 1].value.toLowerCase() === 'important') {
+      tail[tail.length - 2].isImportantBang = true;
+      tail[tail.length - 1].isImportantWord = true;
+      if (seg.custom && tail.length === 2) tail[tail.length - 2].keepSpaceBefore = true;
+    }
+    // 0px may become 0 only for a plain length value. Never for % or time
+    // (transition-duration: 0 is invalid), never inside a function or a
+    // custom property (the substituted type matters), and never in the
+    // flex/font shorthands where a bare 0 parses as a different component.
+    if (!seg.custom && seg.property !== 'flex' && seg.property !== 'font') {
+      for (const t of valueToks) {
+        if (t.type === 'word' && t.parenDepth === 0 && /^0(?:px|em|rem|vh|vw)$/i.test(t.value)) t.value = '0';
+      }
+    }
+  }
+  const wordLike = (t) => ['word', 'string', 'url', 'func', '*', '&'].includes(t.type);
+  const needsSpace = (prev, curr) => {
+    if (!curr.spaceBefore) return false;
+    if (curr.keepSpaceBefore) return true;
+    if (curr.isImportantBang || curr.isImportantWord) return false;
+    if (curr.isCustomValue) return prev !== curr.segment.colon;
+    if (prev.type === 'comment' || curr.type === 'comment') return true;
+    if ([';', '}', '{', ',', ')', ']'].includes(curr.type)) return false;
+    if (['{', ';', '(', '[', ',', '}', 'func'].includes(prev.type)) return false;
+    if (['>', '~', '=', '<', '|', '^', '$', '!'].includes(curr.type)
+      || ['>', '~', '=', '<', '|', '^', '$', '!'].includes(prev.type)) return false;
+    // Space before a colon is kept unless it is the declaration colon:
+    // ".card :hover" and ":not(.a :hover)" are descendant selectors, while
+    // ".card> :first-child" above is a child selector either way.
+    if (curr.type === ':') return !curr.isDeclarationColon && prev.type !== '+';
+    if (prev.type === ':') return false;
+    if (curr.type === '+' || prev.type === '+') return curr.inMath || prev.inMath;
+    if (curr.type === '-' || prev.type === '-') return true;
+    if (curr.type === '*' || prev.type === '*') {
+      return !(curr.inMath || prev.inMath || curr.bracketDepth > 0 || prev.bracketDepth > 0);
+    }
+    if (curr.type === '/' || prev.type === '/') return !(curr.inMath || prev.inMath);
+    // "@media screen and (" and "@container sidebar (" need the space or
+    // the word and bracket fuse into a function token.
+    if (curr.type === '(') {
+      return (curr.segment.kind === 'prelude' || curr.segment.kind === 'statement')
+        && curr.segment.first?.type === 'word' && curr.segment.first.value.startsWith('@');
+    }
+    if (curr.type === '[') return wordLike(prev) || prev.type === ')' || prev.type === ']';
+    if (prev.type === ')' || prev.type === ']') return wordLike(curr) || curr.type === '[';
+    if (wordLike(prev) && wordLike(curr)) return true;
+    return true;
+  };
+  // A final ; before } is dropped at token level, never by text replace,
+  // so a string containing ";}" survives. A space-only custom property
+  // keeps its ; so the space itself survives.
+  const emitted = tokens.filter((tok, idx) => !(tok.type === ';' && tokens[idx + 1]?.type === '}' && !tok.keepSpaceBefore));
+  let s = '';
+  emitted.forEach((tok, idx) => {
+    if (idx > 0 && needsSpace(emitted[idx - 1], tok)) s += ' ';
+    s += tok.value;
+  });
   return { css: s, originalSize: input.length, minifiedSize: s.length, savingPercent: round2((1 - s.length / input.length) * 100) };
 }
 export function minifyJs(js, { comments = 'none', removeDebugger = false } = {}) {
@@ -983,7 +1415,7 @@ export function minifyJs(js, { comments = 'none', removeDebugger = false } = {})
   if (!['none', 'license', 'all'].includes(comments)) throw new Error('Choose which comments to keep.');
   const keptComments = [];
   // Small tokenizer so strings, regex literals and ASI newlines survive.
-  const tokens = [];
+  let tokens = [];
   let i = 0; let pendingNewline = false;
   const regexAllowedAfterWord = new Set(['return', 'typeof', 'case', 'delete', 'void', 'in', 'instanceof', 'new', 'do', 'else', 'yield', 'await', 'throw']);
   const push = (type, value) => { tokens.push({ type, value, newlineBefore: pendingNewline }); pendingNewline = false; };
@@ -1043,6 +1475,44 @@ export function minifyJs(js, { comments = 'none', removeDebugger = false } = {})
     const punct = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '&&=', '||=', '??=', '>>>', '=>', '++', '--', '&&', '||', '??', '?.', '**', '<<', '>>', '<=', '>=', '==', '!=', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^='].find((op) => input.startsWith(op, i)) || ch;
     push('punct', punct); i += punct.length;
   }
+  // Both edits below used to run as regexes over the joined output, which
+  // also rewrote string and regex contents ("a;}b" lost its semicolon,
+  // ";debugger;" was emptied) and a property named debugger
+  // ({debugger: 1} became the invalid {: 1}). They run on tokens instead,
+  // so literals are never touched.
+  if (removeDebugger) {
+    tokens.forEach((tok, k) => {
+      if (tok.type !== 'word' || tok.value !== 'debugger') return;
+      const prev = tokens[k - 1];
+      const next = tokens[k + 1];
+      // Property name or method ({debugger: 1}, {debugger() {}}, o.debugger)
+      // and import/export names are not statements.
+      const property = (prev && ['.', '?.'].includes(prev.value))
+        || (next && [':', '(', 'as'].includes(next.value))
+        || (prev && prev.type === 'word' && prev.value === 'as');
+      const statementEnd = !next || [';', '}'].includes(next.value) || next.newlineBefore
+        || ['else', 'catch', 'finally', 'while'].includes(next.value);
+      // An empty statement stands where the debugger statement stood, so
+      // if (x) debugger; else ... keeps its else binding. Its own
+      // semicolon goes, or that second empty statement orphans the else.
+      if (!property && statementEnd) {
+        tok.type = 'punct'; tok.value = ';';
+        if (next?.value === ';') next.drop = true;
+      }
+    });
+    tokens = tokens.filter((tok) => !tok.drop);
+  }
+  // Drop a semicolon directly before } only when the token before it
+  // plainly ends a statement. After ) or else/do that semicolon can be
+  // the whole body (if (x); }), so removing it would not parse.
+  tokens = tokens.filter((tok, k) => {
+    if (tok.value !== ';' || tokens[k + 1]?.value !== '}') return true;
+    const prev = tokens[k - 1];
+    if (!prev) return true;
+    if (prev.type === 'word') return ['else', 'do'].includes(prev.value);
+    return !(['number', 'string', 'regex'].includes(prev.type)
+      || [']', '}', '++', '--', ';'].includes(prev.value));
+  });
   const canEnd = (tok) => tok && (['word', 'number', 'string', 'regex'].includes(tok.type) || [')', ']', '}', '++', '--'].includes(tok.value));
   const continuation = new Set(['.', ',', ')', ']', '}', ';', ':', '?', '?.', '(', '[', '`']);
   let out = '';
@@ -1069,8 +1539,7 @@ export function minifyJs(js, { comments = 'none', removeDebugger = false } = {})
     }
     out += tok.value;
   }
-  let body = out.replace(/;}/g, '}').trim();
-  if (removeDebugger) body = body.replace(/(^|[;{}])debugger;?/g, '$1').replace(/^debugger;?/, '');
+  const body = out.trim();
   const s = keptComments.length ? `${keptComments.join('\n')}\n${body}` : body;
   const bytes = (text) => new TextEncoder().encode(text).length;
   return {
@@ -1102,11 +1571,18 @@ export function sitemapXml({ baseUrl, paths = '', changefreq = '', priority = ''
     }
   }
   const list = String(paths).split('\n').map((path) => path.trim()).filter(Boolean);
+  // A site can live in a subfolder (example.com/blog). Resolve paths
+  // against that folder, not the domain root, so the subfolder the user
+  // typed is not silently dropped: relative paths like contact/ land
+  // under /blog/, the home page is /blog/, and a path starting with /
+  // still means the domain root, as in a browser address bar.
+  const homePath = `${base.pathname.replace(/\/+$/, '')}/`;
+  const resolveBase = `${base.origin}${homePath}`;
   const seen = new Set();
   const urls = [];
-  for (const path of [...(includeHome ? ['/'] : []), ...list]) {
+  for (const path of [...(includeHome ? [homePath] : []), ...list]) {
     let url;
-    try { url = new URL(path, `${base.origin}/`); }
+    try { url = new URL(path, resolveBase); }
     catch { throw new Error(`Could not read the path "${path}".`); }
     if (url.origin !== base.origin) throw new Error(`"${path}" is on a different website. A sitemap can only list pages on ${base.origin}.`);
     url.hash = '';
@@ -1140,10 +1616,15 @@ export function htaccessFile({ forceHttps = true, wwwMode = 'none', gzip = true,
     if (forceHttps) {
       lines.push('RewriteCond %{HTTPS} off', 'RewriteRule ^(.*)$ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]');
     }
+    // The domain-style redirect must not upgrade the scheme on its own:
+    // with Force HTTPS off, hard-coding https sent visitors to a scheme
+    // the site may not have a certificate for. Keep the scheme the
+    // visitor arrived on instead.
+    const scheme = forceHttps ? 'https' : '%{REQUEST_SCHEME}';
     if (wwwMode === 'www') {
-      lines.push('RewriteCond %{HTTP_HOST} !^www\\. [NC]', 'RewriteRule ^(.*)$ https://www.%{HTTP_HOST}%{REQUEST_URI} [L,R=301]');
+      lines.push('RewriteCond %{HTTP_HOST} !^www\\. [NC]', `RewriteRule ^(.*)$ ${scheme}://www.%{HTTP_HOST}%{REQUEST_URI} [L,R=301]`);
     } else if (wwwMode === 'nonwww') {
-      lines.push('RewriteCond %{HTTP_HOST} ^www\\.(.+)$ [NC]', 'RewriteRule ^(.*)$ https://%1%{REQUEST_URI} [L,R=301]');
+      lines.push('RewriteCond %{HTTP_HOST} ^www\\.(.+)$ [NC]', `RewriteRule ^(.*)$ ${scheme}://%1%{REQUEST_URI} [L,R=301]`);
     }
     blocks.push(lines.join('\n'));
   }

@@ -12,14 +12,45 @@ const round = (n, places = 2) => Math.round(n * 10 ** places) / 10 ** places;
 
 /* ---------------- Text ---------------- */
 
+// Titles and abbreviations whose full stop does not end a sentence
+// ("Mr. Smith", "Ali vs. Ahmed"). "etc." is left out on purpose: it
+// often does end one. Fig./No./Vol. are only protected before a number.
+const SENTENCE_ABBREVIATIONS = /\b(Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|Hon|Rev|Gen|Sen|Gov|Supt|Det|Sgt|Capt|Lt|Col|Maj|vs|approx|dept|inc|ltd|corp|mt|ft|ave|blvd)\./gi;
+const SENTENCE_NUMBERED_ABBREVIATIONS = /\b(No|Fig|Figs|Vol|pp|p)\.(?=\s*\d)/gi;
+
+/**
+ * Count sentences without being fooled by decimals (3.5), titles
+ * (Dr. Khan), initials (J. R. R. Tolkien), closing quotes ("Stop.")
+ * or Urdu sentence marks (۔ and ؟). Intl.Segmenter applies the Unicode
+ * sentence boundary rules; the regex fallback covers older browsers.
+ */
+export function countSentences(text = '') {
+  const value = String(text);
+  if (!/[\p{L}\p{N}]/u.test(value)) return 0;
+  // Hide the full stops that cannot end a sentence behind a placeholder,
+  // and flatten line breaks so a list or poem is not read as sentences.
+  const prepared = value
+    .replace(/\r?\n/g, ' ')
+    .replace(SENTENCE_ABBREVIATIONS, '$1\uE000')
+    .replace(SENTENCE_NUMBERED_ABBREVIATIONS, '$1\uE000')
+    .replace(/(?<![\p{L}\p{N}])(\p{Lu})\.(?=\s+\p{Lu})/gu, '$1\uE000');
+  try {
+    if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+      return [...new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(prepared)]
+        .filter((part) => /[\p{L}\p{N}]/u.test(part.segment)).length;
+    }
+  } catch { /* fall through to the regex count below */ }
+  const guarded = prepared.replace(/(\d)\.(\d)/g, '$1\uE000$2');
+  return guarded.split(/[.!?…۔؟।]+["'”’)\]}»]*/u)
+    .filter((part) => /[\p{L}\p{N}]/u.test(part)).length;
+}
+
 export function countText(text = '', { wordsPerMinute = 200, speakingWordsPerMinute = 150 } = {}) {
   const wpm = Math.min(1000, Math.max(30, num(wordsPerMinute, 'reading speed')));
   const speakingWpm = Math.min(1000, Math.max(30, num(speakingWordsPerMinute, 'speaking speed')));
   const tokens = text.trim() === '' ? [] : text.trim().split(/\s+/);
   const words = tokens.length;
-  const terminated = (text.match(/[^.!?]+[.!?]+/g) || []).length;
-  const tail = text.trim().replace(/^[\s\S]*[.!?]/, '').trim();
-  const sentences = terminated + (tail ? 1 : 0);
+  const sentences = countSentences(text);
   const paragraphs = text.trim() === '' ? 0 : text.trim().split(/\n\s*\n/).filter(Boolean).length;
   const lines = text === '' ? 0 : text.split('\n').length;
   const cleaned = tokens.map((w) => w.replace(/[^\p{L}\p{N}'’-]/gu, '')).filter(Boolean);
@@ -76,8 +107,28 @@ export function textTarget(text = '', { target, unit = 'words' } = {}) {
   };
 }
 
-const caseTokens = (text) => text
+// Letters NFKD does not decompose into ASCII. Without this map they are
+// dropped by the token split below, which also cuts the word in two
+// ("Straße" became "stra-e", "Łódź" became "odz").
+const ASCII_FOLD = {
+  ß: 'ss', ẞ: 'SS', æ: 'ae', Æ: 'Ae', œ: 'oe', Œ: 'Oe',
+  ø: 'o', Ø: 'O', đ: 'd', Đ: 'D', ð: 'd', Ð: 'D',
+  ł: 'l', Ł: 'L', þ: 'th', Þ: 'Th', ŋ: 'n', Ŋ: 'N',
+  ħ: 'h', Ħ: 'H', ŧ: 't', Ŧ: 'T', ı: 'i',
+};
+/**
+ * Fold text down to plain ASCII letters for identifier-style output
+ * (camelCase, snake_case, slugs). An apostrophe between two letters is
+ * part of the word, not a word break, so "don't" folds to "dont" and
+ * "Ahmed's" to "ahmeds" instead of splitting into "don t" / "ahmed s".
+ * Quoted words keep working: the outer quotes are not between letters.
+ */
+const foldToAscii = (text) => text
   .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/[ßẞæÆœŒøØđĐðÐłŁþÞŋŊħĦŧŦı]/g, (c) => ASCII_FOLD[c])
+  .replace(/(\p{L})['’‘ʼ](?=\p{L})/gu, '$1');
+
+const caseTokens = (text) => foldToAscii(text)
   .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
   .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
   .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -103,8 +154,17 @@ export function convertCase(text = '', mode = 'sentence', { trimLines = false, c
     case 'path': return tokens.join('/');
     case 'train': return tokens.map(capitaliseToken).join('-');
     case 'toggle': return [...input].map((c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase())).join('');
-    case 'alternating': return [...input].map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join('');
-    case 'alternating-upper': return [...input].map((c, i) => (i % 2 ? c.toLowerCase() : c.toUpperCase())).join('');
+    case 'alternating': case 'alternating-upper': {
+      // Alternate letters only, so spaces and punctuation do not use up a turn
+      // ("a b c" becomes "a B c", not "a b c").
+      let letterIndex = mode === 'alternating' ? 0 : 1;
+      return [...input].map((c) => {
+        if (!/\p{L}/u.test(c)) return c;
+        const out = letterIndex % 2 ? c.toUpperCase() : c.toLowerCase();
+        letterIndex += 1;
+        return out;
+      }).join('');
+    }
     default: return fail('Choose a case style from the list.');
   }
 }
@@ -116,7 +176,7 @@ export function slugify(text = '', { separator = '-', lowercase = true, maxLengt
   if (limit < 0) fail('Maximum slug length cannot be negative.');
   const escapeSep = separator.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const toSlug = (value, stripStops) => {
-    let words = value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    let words = foldToAscii(value)
       .trim().split(/[^A-Za-z0-9]+/).filter(Boolean);
     if (stripStops) {
       const kept = words.filter((w) => !SLUG_STOP_WORDS.has(w.toLowerCase()));
@@ -138,7 +198,7 @@ export function slugify(text = '', { separator = '-', lowercase = true, maxLengt
 /** One slug per non-empty input line. dedupe drops repeats; otherwise numberDuplicates suffixes -2, -3, ... */
 export function makeSlugs(text = '', { dedupe = false, numberDuplicates = false, ...slugOptions } = {}) {
   const separator = slugOptions.separator || '-';
-  const seen = new Map(); const out = [];
+  const seen = new Map(); const used = new Set(); const out = [];
   for (const line of text.split('\n')) {
     if (line.trim() === '') continue;
     const slug = slugify(line, slugOptions);
@@ -146,7 +206,26 @@ export function makeSlugs(text = '', { dedupe = false, numberDuplicates = false,
     const count = (seen.get(slug) || 0) + 1;
     seen.set(slug, count);
     if (count > 1 && dedupe) continue;
-    out.push(count > 1 && numberDuplicates ? `${slug}${separator}${count}` : slug);
+    let result = slug;
+    if (numberDuplicates && (count > 1 || used.has(result))) {
+      // Keep numbering until the slug is actually unused, so an input line
+      // that already slugifies to "hello-2" cannot collide with a numbered
+      // duplicate of "hello" (in either order).
+      const limit = Math.floor(Number(slugOptions.maxLength) || 0);
+      const candidate = (n) => {
+        const suffix = `${separator}${n}`;
+        const raw = slug + suffix;
+        if (limit <= 0 || raw.length <= limit) return raw;
+        const cut = slug.slice(0, Math.max(1, limit - suffix.length));
+        const boundary = cut.lastIndexOf(separator);
+        return (boundary > 0 ? cut.slice(0, boundary) : cut) + suffix;
+      };
+      let n = Math.max(2, count);
+      result = candidate(n);
+      while (used.has(result)) { n += 1; result = candidate(n); }
+    }
+    used.add(result);
+    out.push(result);
   }
   return out;
 }
@@ -222,11 +301,92 @@ export function loremIpsum(paragraphs = 3, sentencesPerParagraph = 4, seedValue)
 
 /* ---------------- Developer ---------------- */
 
+/**
+ * JSON.parse turns every number into a double, so a 64-bit ID such as
+ * 12345678901234567890 silently came back as 12345678901234567000 from
+ * the formatter and the JSON/CSV/YAML converters. Numbers a double
+ * cannot hold exactly (integers past the safe range, more than 17
+ * significant digits, or overflow like 1e999) are swapped for a
+ * sentinel string before parsing and swapped back in the output, so
+ * the digits the visitor pasted are the digits they get back. The
+ * marker is lengthened until it does not occur in the source, so a
+ * pasted string can never be mistaken for a protected number.
+ */
+export function needsExactNumberPreservation(token) {
+  const text = String(token).trim();
+  if (!/^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(text)) return false;
+  if (!Number.isFinite(Number(text))) return true;
+  if (!/[.eE]/.test(text)) {
+    const value = BigInt(text);
+    return value > 9007199254740991n || value < -9007199254740991n;
+  }
+  const significant = text.replace(/^-/, '').split(/[eE]/)[0]
+    .replace('.', '').replace(/^0+/, '').replace(/0+$/, '');
+  return significant.length > 17;
+}
+export function createExactNumberGuard(source = '') {
+  let marker = '\u0000freefixbox-exact-number-';
+  while (String(source).includes(marker)
+    || String(source).includes(JSON.stringify(marker).slice(1, -1))) marker += 'x';
+  const values = [];
+  const sentinelFor = (token) => {
+    values.push(String(token));
+    return `${marker}${values.length - 1}\u0000`;
+  };
+  // Replace exact numbers outside JSON strings with sentinel strings.
+  // Anything that is not valid JSON stays invalid: a leading-zero
+  // number, for example, still fails JSON.parse afterwards.
+  const protectJsonText = (text) => {
+    const input = String(text);
+    let out = '';
+    let i = 0;
+    while (i < input.length) {
+      const ch = input[i];
+      if (ch === '"') {
+        let j = i + 1;
+        while (j < input.length && input[j] !== '"') {
+          if (input[j] === '\\') j += 1;
+          j += 1;
+        }
+        out += input.slice(i, Math.min(j + 1, input.length));
+        i = j + 1;
+      } else if (ch === '-' || (ch >= '0' && ch <= '9')) {
+        const match = input.slice(i).match(/^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?/);
+        if (!match) { out += ch; i += 1; continue; }
+        out += needsExactNumberPreservation(match[0])
+          ? JSON.stringify(sentinelFor(match[0])) : match[0];
+        i += match[0].length;
+      } else {
+        out += ch;
+        i += 1;
+      }
+    }
+    return out;
+  };
+  // Restore in JSON output (quoted sentinel), in a CSV cell holding
+  // JSON text (quotes doubled by CSV escaping), or as a bare CSV cell.
+  const restore = (output) => {
+    let result = String(output);
+    values.forEach((token, index) => {
+      const sentinel = `${marker}${index}\u0000`;
+      const escaped = JSON.stringify(sentinel).slice(1, -1);
+      result = result.split(`""${escaped}""`).join(token)
+        .split(`""${sentinel}""`).join(token)
+        .split(JSON.stringify(sentinel)).join(token)
+        .split(sentinel).join(token);
+    });
+    return result;
+  };
+  return { sentinelFor, protectJsonText, restore };
+}
+
 export function formatJson(text = '', indent = 2) {
   if (text.trim() === '') fail('Paste some JSON first.');
+  const guard = createExactNumberGuard(text);
   let parsed;
-  try { parsed = JSON.parse(text); } catch (e) { fail(`That is not valid JSON. ${e.message}`); }
-  return indent === 0 ? JSON.stringify(parsed) : JSON.stringify(parsed, null, indent);
+  try { parsed = JSON.parse(guard.protectJsonText(text)); } catch (e) { fail(`That is not valid JSON. ${e.message}`); }
+  const output = indent === 0 ? JSON.stringify(parsed) : JSON.stringify(parsed, null, indent);
+  return guard.restore(output);
 }
 
 export function base64Encode(text = '') {
@@ -290,7 +450,9 @@ export function dateToTimestamp(value) {
 /* ---------------- Creator ---------------- */
 
 export function makeHashtags(text = '', limit = 30) {
-  const words = text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 2);
+  // Same apostrophe rule as generateHashtags: "don't" is #dont, not #don.
+  const words = text.toLowerCase().replace(/([a-z0-9])['’‘ʼ](?=[a-z0-9])/g, '$1')
+    .replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length > 2);
   const tags = [...new Set(words)].slice(0, Math.min(50, Math.max(1, limit))).map((w) => `#${w}`);
   if (tags.length === 0) fail('Type a topic or a few keywords first.');
   return tags;
@@ -402,32 +564,53 @@ export function gpa(rows) {
 
 /* ---------------- Colour ---------------- */
 
+// Alpha is part of the colour, not decoration: rgba(255, 0, 0, 0) is a
+// fully transparent red, and dropping the alpha silently turned it into
+// opaque #ff0000 in every output. It is carried through as `a` (0 to 1)
+// and written back as 8-digit hex / rgba() / hsla() when below 1. An
+// alpha outside 0 to 1 (or 0% to 100%) is an error, never clamped away.
+const ALPHA = String.raw`(\d+(?:\.\d+)?%|\d*\.\d+|\d+)`;
+function parseAlpha(raw) {
+  if (raw === undefined) return 1;
+  const a = raw.endsWith('%') ? Number(raw.slice(0, -1)) / 100 : Number(raw);
+  if (!(a >= 0 && a <= 1)) fail('Transparency (alpha) must be between 0 and 1, or 0% and 100%.');
+  return a;
+}
+
 export function parseColor(input = '') {
   const text = input.trim().toLowerCase();
-  let m = text.match(/^#?([0-9a-f]{3}|[0-9a-f]{6})$/);
+  let m = text.match(/^#?([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/);
   if (m) {
     let hex = m[1];
-    if (hex.length === 3) hex = [...hex].map((c) => c + c).join('');
-    return { r: parseInt(hex.slice(0, 2), 16), g: parseInt(hex.slice(2, 4), 16), b: parseInt(hex.slice(4, 6), 16) };
+    if (hex.length <= 4) hex = [...hex].map((c) => c + c).join('');
+    return {
+      r: parseInt(hex.slice(0, 2), 16), g: parseInt(hex.slice(2, 4), 16),
+      b: parseInt(hex.slice(4, 6), 16),
+      a: hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+    };
   }
-  m = text.match(/^rgba?\(\s*(\d{1,3})[,\s]+(\d{1,3})[,\s]+(\d{1,3})/);
+  m = text.match(new RegExp(`^rgba?\\(\\s*(\\d{1,3})[,\\s]+(\\d{1,3})[,\\s]+(\\d{1,3})(?:\\s*[,/]\\s*${ALPHA})?\\s*\\)$`));
   if (m) {
-    const [r, g, b] = m.slice(1).map(Number);
+    const [r, g, b] = m.slice(1, 4).map(Number);
     if ([r, g, b].some((v) => v > 255)) fail('RGB values must be between 0 and 255.');
-    return { r, g, b };
+    return { r, g, b, a: parseAlpha(m[4]) };
   }
-  m = text.match(/^hsla?\(\s*(\d{1,3})[,\s]+(\d{1,3})%[,\s]+(\d{1,3})%/);
+  m = text.match(new RegExp(`^hsla?\\(\\s*(\\d{1,3})(?:deg)?[,\\s]+(\\d{1,3})%[,\\s]+(\\d{1,3})%(?:\\s*[,/]\\s*${ALPHA})?\\s*\\)$`));
   if (m) {
-    const h = Number(m[1]) / 360; const s = Number(m[2]) / 100; const l = Number(m[3]) / 100;
+    if (Number(m[1]) > 360 || Number(m[2]) > 100 || Number(m[3]) > 100) {
+      fail('HSL hue must be 0 to 360, and saturation and lightness must be 0% to 100%.');
+    }
+    const h = (Number(m[1]) % 360) / 360; const s = Number(m[2]) / 100; const l = Number(m[3]) / 100;
     const f = (n) => { const k = (n + h * 12) % 12; const a = s * Math.min(l, 1 - l); return Math.round(255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))); };
-    return { r: f(0), g: f(8), b: f(4) };
+    return { r: f(0), g: f(8), b: f(4), a: parseAlpha(m[4]) };
   }
   return fail('Enter a colour like #0b7fc1, rgb(11, 127, 193) or hsl(201, 89%, 40%).');
 }
 
 export function describeColor(input) {
-  const { r, g, b } = parseColor(input);
-  const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+  const { r, g, b, a } = parseColor(input);
+  const alphaByte = Math.round(a * 255).toString(16).padStart(2, '0');
+  const hex = `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}${a < 1 ? alphaByte : ''}`;
   const max = Math.max(r, g, b) / 255; const min = Math.min(r, g, b) / 255;
   const l = (max + min) / 2; const d = max - min;
   let h = 0;
@@ -437,5 +620,13 @@ export function describeColor(input) {
     h = Math.round(h * 60); if (h < 0) h += 360;
   }
   const s = d === 0 ? 0 : Math.round((d / (1 - Math.abs(2 * l - 1))) * 100);
-  return { hex, rgb: `rgb(${r}, ${g}, ${b})`, hsl: `hsl(${h}, ${s}%, ${Math.round(l * 100)}%)`, r, g, b };
+  // Show alpha to 3 decimals, so #ff000080 reads back as 0.502 and the
+  // 8-digit hex round-trips exactly instead of drifting to 0.5.
+  const alpha = Math.round(a * 1000) / 1000;
+  return {
+    hex,
+    rgb: a < 1 ? `rgba(${r}, ${g}, ${b}, ${alpha})` : `rgb(${r}, ${g}, ${b})`,
+    hsl: a < 1 ? `hsla(${h}, ${s}%, ${Math.round(l * 100)}%, ${alpha})` : `hsl(${h}, ${s}%, ${Math.round(l * 100)}%)`,
+    r, g, b, a: alpha,
+  };
 }

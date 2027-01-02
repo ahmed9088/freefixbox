@@ -68,14 +68,22 @@ export function removeSolidBackground(data, width, height, options = {}) {
   if (output !== 'transparent' && output !== 'white') {
     throw new Error('Choose a transparent or white background for the result.');
   }
-  const inner = Math.max(0, Math.min(100, tolerance)) / 100;
-  const band = Math.max(0.001, Math.min(100, feather)) / 100;
+  if (!Number.isFinite(Number(tolerance)) || !Number.isFinite(Number(feather))) {
+    throw new Error('Tolerance and feather must be numbers between 0 and 100.');
+  }
+  const inner = Math.max(0, Math.min(100, Number(tolerance))) / 100;
+  const band = Math.max(0.001, Math.min(100, Number(feather))) / 100;
   const out = new Uint8ClampedArray(data);
   let removed = 0;
   let softened = 0;
   for (let i = 0; i < data.length; i += 4) {
     const alpha = data[i + 3];
-    if (alpha === 0) { removed += 1; continue; }
+    if (alpha === 0) {
+      removed += 1;
+      // White output must be opaque white, not leftover transparency.
+      if (output === 'white') { out[i] = 255; out[i + 1] = 255; out[i + 2] = 255; out[i + 3] = 255; }
+      continue;
+    }
     const d = colourDistance({ r: data[i], g: data[i + 1], b: data[i + 2] }, target);
     let keep; // 0 = background, 1 = subject
     if (d <= inner) keep = 0;
@@ -84,7 +92,17 @@ export function removeSolidBackground(data, width, height, options = {}) {
       const t = (d - inner) / band;
       keep = t * t * (3 - 2 * t); // smoothstep feather
     }
-    if (keep === 1) continue;
+    if (keep === 1) {
+      // Semi-transparent subject pixels composite onto white in white mode.
+      if (output === 'white' && alpha < 255) {
+        const a = alpha / 255;
+        out[i] = clamp255(a * data[i] + (1 - a) * 255);
+        out[i + 1] = clamp255(a * data[i + 1] + (1 - a) * 255);
+        out[i + 2] = clamp255(a * data[i + 2] + (1 - a) * 255);
+        out[i + 3] = 255;
+      }
+      continue;
+    }
     if (keep === 0) removed += 1; else softened += 1;
     // Un-mix the background colour from edge pixels: observed = keep*fg + (1-keep)*bg
     const fg = keep > 0.02
@@ -95,9 +113,10 @@ export function removeSolidBackground(data, width, height, options = {}) {
       }
       : { r: data[i], g: data[i + 1], b: data[i + 2] };
     if (output === 'white') {
-      out[i] = clamp255(keep * fg.r + (1 - keep) * 255);
-      out[i + 1] = clamp255(keep * fg.g + (1 - keep) * 255);
-      out[i + 2] = clamp255(keep * fg.b + (1 - keep) * 255);
+      const effective = keep * (alpha / 255);
+      out[i] = clamp255(effective * fg.r + (1 - effective) * 255);
+      out[i + 1] = clamp255(effective * fg.g + (1 - effective) * 255);
+      out[i + 2] = clamp255(effective * fg.b + (1 - effective) * 255);
       out[i + 3] = 255;
     } else {
       out[i] = fg.r; out[i + 1] = fg.g; out[i + 2] = fg.b;

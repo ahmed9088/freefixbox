@@ -2,6 +2,8 @@
 // Everything runs in the visitor's browser; nothing is sent anywhere.
 // Plain JavaScript so scripts/test-tools.mjs can unit-test it with Node.
 
+import { countSentences, createExactNumberGuard, needsExactNumberPreservation } from './toolLogic.js';
+
 const fail = (message) => { throw new Error(message); };
 const num = (value, label) => {
   const n = Number(value);
@@ -24,22 +26,26 @@ export function characterStats(text = '') {
       graphemes = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value)].length;
     }
   } catch { graphemes = value.length; }
-  const sentences = (value.match(/[^.!?…]+[.!?…]+/g) || []).length
-    + (value.trim() && !/[.!?…]\s*$/.test(value.trim()) ? 1 : 0);
+  // Same sentence rules as the word counter, so both tools agree.
+  const sentences = countSentences(value);
   return {
     characters: value.length,
     charactersNoSpaces: value.replace(/\s/g, '').length,
     graphemes,
     words: words.length,
-    uniqueWords: new Set(words.map((w) => w.toLowerCase().replace(/[^\p{L}\p{N}'-]/gu, '')).filter(Boolean)).size,
+    uniqueWords: new Set(words.map((w) => w.toLowerCase().replace(/[^\p{L}\p{N}'’-]/gu, '')).filter(Boolean)).size,
     sentences,
     paragraphs: value.trim() === '' ? 0 : value.trim().split(/\n\s*\n/).filter((p) => p.trim()).length,
     lines: value === '' ? 0 : value.split('\n').length,
     spaces: (value.match(/ /g) || []).length,
     letters: (value.match(/\p{L}/gu) || []).length,
     digits: (value.match(/\p{N}/gu) || []).length,
-    longestWord: words.reduce((best, w) => (w.length > best.length ? w : best), ''),
-    averageWordLength: words.length ? round(words.join('').length / words.length, 1) : 0,
+    longestWord: words.map((w) => w.replace(/[^\p{L}\p{N}'’-]/gu, '')).filter(Boolean)
+      .reduce((best, w) => (w.length > best.length ? w : best), ''),
+    averageWordLength: (() => {
+      const cleaned = words.map((w) => w.replace(/[^\p{L}\p{N}'’-]/gu, '')).filter(Boolean);
+      return cleaned.length ? round(cleaned.join('').length / cleaned.length, 1) : 0;
+    })(),
     bytes,
   };
 }
@@ -77,22 +83,34 @@ export function sortLines(text = '', mode = 'az', { dedupe = false, caseSensitiv
     sensitivity: caseSensitive ? 'variant' : 'base', numeric: true,
   });
   const numberIn = (line) => {
-    const match = line.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
-    return match ? Number(match[0]) : Number.POSITIVE_INFINITY;
+    // Leading-dot decimals and exponent forms count at full value: ".5 kg"
+    // is 0.5, not 5, "-.5" keeps its sign, and "1e3" is 1000, not 1.
+    const match = line.replace(/,/g, '')
+      .match(/-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?/);
+    return match ? Number(match[0]) : null;
   };
   const dateIn = (line) => {
     const time = Date.parse(line);
-    return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+    return Number.isNaN(time) ? null : time;
+  };
+  // Lines with no number/date go last in both directions. Comparing
+  // Infinity with Infinity gives NaN, which corrupts the whole sort.
+  const byValue = (valueOf, direction) => (a, b) => {
+    const va = valueOf(a); const vb = valueOf(b);
+    if (va === null && vb === null) return byText(a, b);
+    if (va === null) return 1;
+    if (vb === null) return -1;
+    return direction * (va - vb) || byText(a, b);
   };
   switch (mode) {
     case 'az': lines.sort(byText); break;
     case 'za': lines.sort((a, b) => byText(b, a)); break;
     case 'length-asc': lines.sort((a, b) => a.length - b.length || byText(a, b)); break;
     case 'length-desc': lines.sort((a, b) => b.length - a.length || byText(a, b)); break;
-    case 'numeric': lines.sort((a, b) => numberIn(a) - numberIn(b) || byText(a, b)); break;
-    case 'numeric-desc': lines.sort((a, b) => numberIn(b) - numberIn(a) || byText(a, b)); break;
-    case 'date-asc': lines.sort((a, b) => dateIn(a) - dateIn(b) || byText(a, b)); break;
-    case 'date-desc': lines.sort((a, b) => dateIn(b) - dateIn(a) || byText(a, b)); break;
+    case 'numeric': lines.sort(byValue(numberIn, 1)); break;
+    case 'numeric-desc': lines.sort(byValue(numberIn, -1)); break;
+    case 'date-asc': lines.sort(byValue(dateIn, 1)); break;
+    case 'date-desc': lines.sort(byValue(dateIn, -1)); break;
     case 'last-word': lines.sort((a, b) => byText(a.split(/\s+/).at(-1), b.split(/\s+/).at(-1)) || byText(a, b)); break;
     case 'reverse': lines.reverse(); break;
     case 'shuffle':
@@ -141,7 +159,12 @@ export function extractContacts(text = '', { sort = false } = {}) {
   // Phone-like runs: optional +, then 7 to 15 digits with spaces, dashes or brackets.
   const phones = unique((text.match(/\+?\d[\d\s()-]{5,}\d/g) || [])
     .map((p) => p.trim().replace(/\s+/g, ' '))
-    .filter((p) => { const d = p.replace(/\D/g, ''); return d.length >= 7 && d.length <= 15; }));
+    .filter((p) => {
+      const d = p.replace(/\D/g, '');
+      // A date like 2027-01-02 is 8 digits with dashes, not a phone number.
+      if (/^\d{4}[-/]\d{1,2}[-/]\d{1,2}$/.test(p) || /^\d{1,2}[-/]\d{1,2}[-/]\d{2,4}$/.test(p)) return false;
+      return d.length >= 7 && d.length <= 15;
+    }));
   const hashtags = unique((text.match(/#[\p{L}\p{N}_]+/gu) || []).map((h) => h.toLowerCase()));
   const mentions = unique((text.match(/(?<![\w.])@[\p{L}\p{N}_.]+/gu) || []).map((m) => m.replace(/\.+$/, '').toLowerCase()));
   const domains = unique([
@@ -171,7 +194,9 @@ export function wordFrequency(text = '', limit = 30) {
 
 /** Line diff with an LCS table; capped so huge inputs cannot freeze the page. */
 export function diffLines(a = '', b = '', { ignoreCase = false, ignoreWhitespace = false } = {}) {
-  const left = a.split('\n'); const right = b.split('\n');
+  // An empty side is zero lines, not one empty line.
+  const left = a === '' ? [] : a.split('\n');
+  const right = b === '' ? [] : b.split('\n');
   if (left.length > 2000 || right.length > 2000) fail('Please compare at most 2,000 lines on each side.');
   const key = (line) => {
     let value = line;
@@ -205,7 +230,8 @@ export function diffLines(a = '', b = '', { ignoreCase = false, ignoreWhitespace
 
 export function romanNumeral(value, direction = 'to-roman') {
   if (direction === 'to-roman') {
-    const n = Math.floor(num(value, 'the number'));
+    const n = num(value, 'the number');
+    if (!Number.isInteger(n)) fail('Roman numerals need a whole number, with no decimal part.');
     if (n < 1 || n > 3999) fail('Roman numerals here cover 1 to 3,999.');
     const table = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
     let rest = n; let out = '';
@@ -285,20 +311,24 @@ function parseCsvRows(text, delimiter = ',') {
   if (row.length > 1 || row[0] !== '') rows.push(row);
   return rows;
 }
-function inferCsvValue(value) {
+function inferCsvValue(value, guard) {
   const trimmed = value.trim();
   if (trimmed === '') return null;
   if (/^(true|false)$/i.test(trimmed)) return trimmed.toLowerCase() === 'true';
   // Keep codes like 0300 and 1e5 as text; only plain decimals become numbers.
-  if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  // A long ID stays exact via the guard instead of rounding as a double.
+  if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(trimmed)) {
+    return needsExactNumberPreservation(trimmed) ? guard.sentinelFor(trimmed) : Number(trimmed);
+  }
   return value;
 }
 
 export function csvToJson(text = '', { delimiter = 'auto', header = true, inferTypes = false, pretty = true } = {}) {
   needText(text, 'CSV data with a header row');
   const rows = parseCsvRows(text.trim(), csvDelimiter(text.trim(), delimiter));
-  const convert = (value) => (inferTypes ? inferCsvValue(value) : value);
-  const stringify = (value) => JSON.stringify(value, null, pretty ? 2 : 0);
+  const guard = createExactNumberGuard(text);
+  const convert = (value) => (inferTypes ? inferCsvValue(value, guard) : value);
+  const stringify = (value) => guard.restore(JSON.stringify(value, null, pretty ? 2 : 0));
   if (!header) {
     if (!rows.length) fail('Add at least one row of data.');
     const width = rows[0].length;
@@ -320,28 +350,57 @@ export function csvToJson(text = '', { delimiter = 'auto', header = true, inferT
 
 export function jsonToCsv(text = '', { delimiter = 'comma', flatten = false } = {}) {
   needText(text, 'a JSON array of objects');
+  const guard = createExactNumberGuard(text);
   let parsed;
-  try { parsed = JSON.parse(text); } catch (e) { fail(`That is not valid JSON. ${e.message}`); }
+  try { parsed = JSON.parse(guard.protectJsonText(text)); } catch (e) { fail(`That is not valid JSON. ${e.message}`); }
   if (!Array.isArray(parsed) || !parsed.length || parsed.some((x) => typeof x !== 'object' || x === null || Array.isArray(x))) {
     fail('Paste a JSON array of objects, like [{"name":"Ali","marks":90}].');
   }
   const sep = csvDelimiter('', delimiter === 'auto' ? 'comma' : delimiter);
-  const flattenObject = (obj, prefix = '', out = {}) => {
+  // Records have no prototype: a column named "toString" or "constructor"
+  // that is missing from a row must read as an empty cell, not inherit
+  // Object.prototype's function into the CSV, and a "__proto__" column
+  // must stay a real column instead of setting the record's prototype
+  // and vanishing from the headers.
+  const flattenObject = (obj, prefix = '', out = Object.create(null)) => {
     for (const [key, value] of Object.entries(obj)) {
       const path = prefix ? `${prefix}.${key}` : key;
-      if (flatten && value !== null && typeof value === 'object' && !Array.isArray(value)) flattenObject(value, path, out);
-      else out[path] = Array.isArray(value) ? value.map((v) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? ''))).join('; ') : value;
+      if (flatten && value !== null && typeof value === 'object' && !Array.isArray(value)
+        && Object.keys(value).length) {
+        flattenObject(value, path, out);
+      } else {
+        // Flattening can make two fields land on one column, for example
+        // {"a":{"b":1},"a.b":2}. Refuse rather than silently overwrite
+        // one value with the other, same as duplicate CSV headers above.
+        // An empty nested object keeps its column as {} instead of
+        // disappearing when flattening finds no fields inside it.
+        if (Object.hasOwn(out, path)) {
+          fail(`Flattening makes two fields share the "${path}" column, so one value would overwrite the other. Rename one field, or turn flatten off.`);
+        }
+        out[path] = Array.isArray(value) ? value.map((v) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? ''))).join('; ') : value;
+      }
     }
     return out;
   };
   const records = parsed.map((obj) => flattenObject(obj));
   const headers = [...new Set(records.flatMap((obj) => Object.keys(obj)))];
+  if (!headers.length) fail('Those objects are empty, so there are no columns to write. Add fields like {"name":"Ali"}.');
   const needsQuote = new RegExp(`["\\n\\r${sep === '\t' ? '\\t' : sep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}]`);
   const cell = (v) => {
-    const s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    let s = v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    // Spreadsheet formula injection: this CSV is made for Excel and Google
+    // Sheets, which run a text cell starting (after spaces or tabs) with
+    // =, +, - or @ as a formula, so untrusted JSON could execute in the
+    // sheet of whoever opens or pastes the file. A leading apostrophe is
+    // the spreadsheet text marker and keeps the value visible as text.
+    // JSON numbers stay numeric, and a plain numeric string like "-5"
+    // reads as that number rather than a formula, so both are left alone.
+    if (typeof v === 'string' && /^[ \t\r]*[=+\-@]/.test(s) && !/^[ \t\r]*[+-]?(?:\d+(?:\.\d+)?|\.\d+)[ \t\r]*$/.test(s)) {
+      s = `'${s}`;
+    }
     return needsQuote.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  return [headers.map(cell).join(sep), ...records.map((obj) => headers.map((h) => cell(obj[h])).join(sep))].join('\n');
+  return guard.restore([headers.map(cell).join(sep), ...records.map((obj) => headers.map((h) => cell(obj[h])).join(sep))].join('\n'));
 }
 
 export function decodeJwt(token = '') {
@@ -367,7 +426,7 @@ export function decodeJwt(token = '') {
 export function testRegex(pattern = '', flags = 'g', text = '', { replaceWith = null } = {}) {
   if (!pattern) fail('Type a regular expression pattern first.');
   needText(text, 'text to test against');
-  const cleanFlags = [...new Set(String(flags).replace(/[^gimsuy]/g, ''))].join('');
+  const cleanFlags = [...new Set(String(flags).replace(/[^gimsuydv]/g, ''))].join('');
   let re;
   try { re = new RegExp(pattern, cleanFlags.includes('g') ? cleanFlags : `${cleanFlags}g`); }
   catch (e) { fail(`That pattern is not valid. ${e.message}`); }
@@ -393,19 +452,23 @@ const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '
 export function htmlEntities(text = '', direction = 'encode') {
   needText(text);
   if (direction === 'encode') return text.replace(/[&<>"']/g, (c) => ENTITIES[c]);
-  const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', copy: '©', reg: '®', hellip: '…', mdash: '—', ndash: '–', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“' };
+  // Named references are case-sensitive: &Eacute; is É, not é, and a
+  // made-up casing like &EACUTE; is not an entity at all, so the lookup
+  // must not lowercase the name. The capitalised accented letters and
+  // the uppercase AMP/LT/GT/QUOT/COPY/REG forms are real entities.
+  const named = { amp: '&', AMP: '&', lt: '<', LT: '<', gt: '>', GT: '>', quot: '"', QUOT: '"', apos: "'", nbsp: '\u00a0', copy: '©', COPY: '©', reg: '®', REG: '®', trade: '™', hellip: '…', mdash: '—', ndash: '–', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', laquo: '«', raquo: '»', deg: '°', plusmn: '±', times: '×', divide: '÷', frac12: '½', sup2: '²', sup3: '³', micro: 'µ', para: '¶', sect: '§', middot: '·', bull: '•', dagger: '†', permil: '‰', euro: '€', pound: '£', yen: '¥', cent: '¢', curren: '¤', agrave: 'à', Agrave: 'À', aacute: 'á', Aacute: 'Á', acirc: 'â', Acirc: 'Â', atilde: 'ã', Atilde: 'Ã', auml: 'ä', Auml: 'Ä', aring: 'å', Aring: 'Å', aelig: 'æ', AElig: 'Æ', ccedil: 'ç', Ccedil: 'Ç', egrave: 'è', Egrave: 'È', eacute: 'é', Eacute: 'É', ecirc: 'ê', Ecirc: 'Ê', euml: 'ë', Euml: 'Ë', igrave: 'ì', Igrave: 'Ì', iacute: 'í', Iacute: 'Í', icirc: 'î', Icirc: 'Î', iuml: 'ï', Iuml: 'Ï', ntilde: 'ñ', Ntilde: 'Ñ', ograve: 'ò', Ograve: 'Ò', oacute: 'ó', Oacute: 'Ó', ocirc: 'ô', Ocirc: 'Ô', otilde: 'õ', Otilde: 'Õ', ouml: 'ö', Ouml: 'Ö', oslash: 'ø', Oslash: 'Ø', ugrave: 'ù', Ugrave: 'Ù', uacute: 'ú', Uacute: 'Ú', ucirc: 'û', Ucirc: 'Û', uuml: 'ü', Uuml: 'Ü', yacute: 'ý', Yacute: 'Ý', yuml: 'ÿ', Yuml: 'Ÿ', szlig: 'ß' };
   return text.replace(/&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/g, (whole, body) => {
     if (body[0] === '#') {
       const code = body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
       return Number.isFinite(code) && code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
     }
-    return named[body.toLowerCase()] ?? whole;
+    return named[body] ?? whole;
   });
 }
 
 const escapeHtml = (s) => s.replace(/[&<>"']/g, (c) => ENTITIES[c]);
 /** Small, safe Markdown subset. Input is escaped first, so no raw HTML can run. */
-export function markdownToHtml(md = '', { headingIds = false } = {}) {
+export function markdownToHtml(md = '', { headingIds = false, blockRemoteImages = false } = {}) {
   needText(md, 'Markdown text');
   const inline = (s) => {
     // Park code spans first so ** inside `code` stays literal.
@@ -415,12 +478,19 @@ export function markdownToHtml(md = '', { headingIds = false } = {}) {
       return `\u0000${codeSpans.length - 1}\u0000`;
     });
     return parked
-      .replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g, '<img src="$2" alt="$1" loading="lazy">')
-      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>')
+      .replace(/!\[([^\]]*)\]\(((?:https?:|\/|\.\/|\.\.\/|#)[^)\s]*)\)/g, (whole, alt, src) => (
+        // Preview only: never fetch a remote image the user pasted, so the
+        // preview makes no third-party request. HTML output is unchanged.
+        blockRemoteImages && /^https?:/i.test(src)
+          ? `<span>[Image not loaded in preview${alt ? `: ${alt}` : ''}]</span>`
+          : `<img src="${src}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer">`
+      ))
+      .replace(/\[([^\]]+)\]\(((?:https?:|mailto:|\/|\.\/|\.\.\/|#)[^)\s]*)\)/g, '<a href="$2" rel="noopener noreferrer">$1</a>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/~~([^~]+)~~/g, '<del>$1</del>')
       .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-      .replace(/(^|[^_])_([^_\n]+)_/g, '$1<em>$2</em>')
+      // Underscore emphasis needs word boundaries, so snake_case_name stays literal.
+      .replace(/(^|[^\p{L}\p{N}_])_([^_\n]+)_(?![\p{L}\p{N}_])/gu, '$1<em>$2</em>')
       .replace(/\u0000(\d+)\u0000/g, (whole, i) => `<code>${codeSpans[Number(i)]}</code>`);
   };
   const slug = (text) => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
@@ -462,6 +532,7 @@ export function markdownToHtml(md = '', { headingIds = false } = {}) {
     const numbered = line.match(/^\s*\d+[.)]\s+(.*)$/);
     if (heading) {
       closeList();
+      // Headings are demoted one level so the preview sits under the page title.
       const level = Math.min(6, heading[1].length + 1);
       const id = headingIds && slug(heading[2]) ? ` id="${slug(heading[2])}"` : '';
       out.push(`<h${level}${id}>${inline(heading[2])}</h${level}>`);
@@ -619,8 +690,11 @@ export function marksSubjects(text = '') {
   for (const [index, raw] of text.split('\n').entries()) {
     const line = raw.trim();
     if (!line) continue;
-    const slash = line.match(/^(.*?)[\s:,-]*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/);
-    const comma = line.match(/^(.*?)[,:]\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)$/);
+    if (/-\s*\d+(?:\.\d+)?\s*(\/|,)/.test(line)) {
+      fail(`Line ${index + 1}: marks cannot be negative. Write it like Math 80/100.`);
+    }
+    const slash = line.match(/^(.*?)[\s:,-]*((?:\d+(?:\.\d+)?)|(?:\.\d+))\s*\/\s*((?:\d+(?:\.\d+)?)|(?:\.\d+))$/);
+    const comma = line.match(/^(.*?)[,:]\s*((?:\d+(?:\.\d+)?)|(?:\.\d+))\s*,\s*((?:\d+(?:\.\d+)?)|(?:\.\d+))$/);
     const match = slash || comma;
     if (!match) fail(`Line ${index + 1} is not clear. Write it like Math 80/100.`);
     const obtained = Number(match[2]); const total = Number(match[3]);
@@ -653,6 +727,7 @@ export function marksNeeded({ total, targetPercent, obtainedSoFar = 0, remaining
   if (String(remainingTotal).trim() !== '') {
     const remaining = num(remainingTotal, 'marks in the remaining paper');
     if (remaining <= 0) fail('Remaining marks must be above zero.');
+    if (remaining > t) fail('Marks in the remaining paper cannot be more than the total marks.');
     result.remainingTotal = remaining;
     result.possible = stillNeeded <= remaining;
     result.percentOfRemaining = round((stillNeeded / remaining) * 100);
@@ -661,10 +736,12 @@ export function marksNeeded({ total, targetPercent, obtainedSoFar = 0, remaining
 }
 
 export function cgpa(semesters) {
-  const rows = (semesters || []).filter((s) => String(s.gpa).trim() !== '' || String(s.credits).trim() !== '');
+  const rows = (semesters || [])
+    .map((row, index) => ({ row: row || {}, index }))
+    .filter(({ row }) => String(row.gpa ?? '').trim() !== '' || String(row.credits ?? '').trim() !== '');
   if (!rows.length) fail('Add at least one semester with its GPA and credit hours.');
   let points = 0; let credits = 0;
-  for (const [i, row] of rows.entries()) {
+  for (const { row, index: i } of rows) {
     const g = num(row.gpa, `semester ${i + 1} GPA`); const c = num(row.credits, `semester ${i + 1} credit hours`);
     if (g < 0 || g > 4) fail(`Semester ${i + 1} GPA must be between 0 and 4.`);
     if (c <= 0) fail(`Semester ${i + 1} credit hours must be above zero.`);
@@ -677,13 +754,15 @@ export function cgpa(semesters) {
   };
 }
 
-export const GRADE_POINTS = { 'A+': 4, A: 4, 'A-': 3.7, 'B+': 3.3, B: 3, 'B-': 2.7, 'C+': 2.3, C: 2, 'C-': 1.7, 'D+': 1.3, D: 1, F: 0 };
+export const GRADE_POINTS = { 'A+': 4, A: 4, 'A-': 3.7, 'B+': 3.3, B: 3, 'B-': 2.7, 'C+': 2.3, C: 2, 'C-': 1.7, 'D+': 1.3, D: 1, 'D-': 0.7, F: 0 };
 /** Course mode: rows of { grade: 'A' | '3.7', credits } for one term or a whole degree. */
 export function cgpaFromCourses(courses) {
-  const rows = (courses || []).filter((c) => String(c.grade ?? '').trim() !== '' || String(c.credits ?? '').trim() !== '');
+  const rows = (courses || [])
+    .map((row, index) => ({ row: row || {}, index }))
+    .filter(({ row }) => String(row.grade ?? '').trim() !== '' || String(row.credits ?? '').trim() !== '');
   if (!rows.length) fail('Add at least one course with its grade and credit hours.');
   let points = 0; let credits = 0;
-  for (const [index, row] of rows.entries()) {
+  for (const { row, index } of rows) {
     const gradeText = String(row.grade ?? '').trim().toUpperCase();
     const point = gradeText in GRADE_POINTS ? GRADE_POINTS[gradeText] : num(gradeText, `course ${index + 1} grade`);
     if (point < 0 || point > 4) fail(`Course ${index + 1}: use a letter grade like A or B+, or grade points between 0 and 4.`);
@@ -788,7 +867,9 @@ export function humanFileSize(bytes) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
   let value = b; let unit = 0;
   while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit += 1; }
-  return `${round(value, value >= 100 || unit === 0 ? 0 : 2)} ${units[unit]}`;
+  let shown = round(value, value >= 100 || unit === 0 ? 0 : 2);
+  if (shown >= 1000 && unit < units.length - 1) { shown = round(shown / 1000, 2); unit += 1; }
+  return `${shown} ${units[unit]}`;
 }
 export function convertFileSize(value, from, to) {
   const v = num(value, 'the file size');
@@ -815,6 +896,7 @@ export function downloadTime(value, unit, megabitsPerSecond) {
 /* ---------------- Creator ---------------- */
 
 export function whatsappLink(phone = '', message = '') {
+  if (/[a-zA-Z]/.test(String(phone))) fail('Phone numbers cannot contain letters or extensions. Enter the full number with country code, for example +92 300 1234567.');
   let digits = String(phone).replace(/[^\d]/g, '');
   if (digits.startsWith('00')) digits = digits.slice(2);
   if (digits.startsWith('0') || digits.length < 10 || digits.length > 15) fail('Enter the full number with country code, for example +92 300 1234567. Local numbers starting with 0 will not work.');
@@ -854,7 +936,7 @@ export function bioIdeas({
   if (!(platform in BIO_LIMITS)) fail('Choose a platform from the list.');
   const place = city.trim() ? ` in ${city.trim()}` : '';
   const skillPart = skill.trim() ? ` · ${skill.trim()}` : '';
-  const ctaPart = cta.trim() ? ` ${cta.trim().replace(/\.?$/, '.')}` : '';
+  const ctaPart = cta.trim() ? ` ${/[.!?]$/.test(cta.trim()) ? cta.trim() : `${cta.trim()}.`}` : '';
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   const sets = {
     professional: [
@@ -882,8 +964,9 @@ export function bioIdeas({
   const limit = BIO_LIMITS[platform];
   // Trim at a word boundary so a bio never ends mid-word on the platform.
   return sets[tone].map((bio) => {
-    if (bio.length <= limit) return bio;
-    const cut = bio.slice(0, limit);
+    if ([...bio].length <= limit) return bio;
+    // Cut by code point so an emoji is never split into a lone surrogate.
+    const cut = [...bio].slice(0, limit).join('');
     const lastSpace = cut.lastIndexOf(' ');
     let trimmed = (lastSpace > limit * 0.6 ? cut.slice(0, lastSpace) : cut).replace(/[\s|·,-]+$/, '');
     // Avoid ending on a stub of the last sentence ("... React. DM").

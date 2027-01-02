@@ -81,6 +81,50 @@ export function barcodeEncode(value, type = 'ean13') {
   return { type, digits: full, bits, modules: bits.length };
 }
 
+// Invoice PDF page geometry, shared by the component that draws the PDF
+// and the planner below so the two cannot drift apart. A4 portrait in
+// points. Rows used to be drawn on one page however many there were, so
+// items past roughly the thirtieth fell off the bottom of the page and
+// the downloaded PDF silently lost them.
+export const INVOICE_PDF_GEOMETRY = {
+  width: 595, height: 842, margin: 50, topY: 790,
+  rowHeight: 20, bottomY: 60, minRowY: 80,
+  firstRowY: 670, continuationRowY: 730,
+};
+
+/**
+ * Plan invoice PDF pages: how many item rows go on each page. The totals
+ * block always sits under the last rows, so when the remaining rows fit
+ * on one page but the totals would fall below the bottom margin, the
+ * rows split across two pages instead of leaving totals alone on a page.
+ */
+export function invoicePdfPlan(rowCount, totalsLineCount = 0) {
+  const g = INVOICE_PDF_GEOMETRY;
+  const rows = Math.max(0, Math.floor(rowCount) || 0);
+  // Lowest the last row may sit while totals still fit under it: one row
+  // step down, a 10pt gap, the totals lines, a 24pt gap, then the
+  // thank-you line at or above the bottom margin.
+  const neededLastRowY = g.bottomY + 44
+    + Math.max(0, totalsLineCount - 1) * g.rowHeight + g.rowHeight + 10;
+  const pages = [];
+  let remaining = rows;
+  while (remaining > 0 || pages.length === 0) {
+    const startY = pages.length === 0 ? g.firstRowY : g.continuationRowY;
+    const capacity = Math.floor((startY - g.minRowY) / g.rowHeight) + 1;
+    const capacityWithTotals = Math.max(
+      1, Math.floor((startY - neededLastRowY) / g.rowHeight) + 1,
+    );
+    let take;
+    if (remaining <= capacityWithTotals) take = remaining;
+    else if (remaining <= capacity) take = Math.ceil(remaining / 2);
+    else take = capacity;
+    pages.push(take);
+    remaining -= take;
+    if (remaining <= 0) break;
+  }
+  return { pages, totalsPage: pages.length - 1 };
+}
+
 export function invoiceTotals(items = [], o = {}) {
   const rows = items.map((it, i) => {
     const qty = num(it.qty ?? 1, `Quantity on line ${i + 1}`);

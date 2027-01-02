@@ -1,24 +1,56 @@
 // Per-tool "How it works" steps and FAQs, derived from the tool's real
 // category and engine so every live page explains itself accurately
-// without hand-writing 122 near-identical blocks. The visible FAQ text
+// without hand-writing a near-identical block per tool. The visible FAQ text
 // and the FAQPage schema come from this one source, so they always match.
 import type { Tool } from '@/content/registry';
 
 const FILE_CATEGORIES = new Set(['image', 'pdf']);
 
-function inputStep(tool: Tool): string {
+function inputStep(tool: Tool, displayName: string): string {
   if (tool.category === 'image') {
-    return `Add your image to ${tool.name} above. JPG, PNG and WebP work in every modern browser, and you can drag and drop or paste with Ctrl+V.`;
+    return `Add your image to ${displayName} above. JPG, PNG and WebP work in every modern browser, and you can drag and drop or paste with Ctrl+V.`;
   }
   if (tool.category === 'pdf') {
-    return `Add your PDF to ${tool.name} above. You can drag and drop it, or paste a copied file with Ctrl+V.`;
+    return `Add your PDF to ${displayName} above. You can drag and drop it, or paste a copied file with Ctrl+V.`;
   }
   if (tool.category === 'calculators' || tool.category === 'student') {
-    return `Type your numbers into ${tool.name} above. The result updates as you type, so there is nothing to submit.`;
+    return `Type your numbers into ${displayName} above. The result updates as you type, so there is nothing to submit.`;
   }
-  return `Type or paste your input into ${tool.name} above. The result updates as you type, so there is nothing to submit.`;
+  return `Type or paste your input into ${displayName} above. The result updates as you type, so there is nothing to submit.`;
 }
 
+// One practical note per tool family, so pages do not all read the same.
+// Each note is a real limit or habit of that kind of tool, not filler.
+const NOTES: Record<string, string> = {
+  'compress-image-to-exact-size': 'Portals usually mean kilobytes as 1,024 bytes, so the result aims just under your target rather than exactly on it. Check the final size shown before you submit.',
+  'photo-size-for-online-forms': 'Use a recent, plain-background photo and keep your face centred. If the portal also asks for a signature, prepare that separately so both files meet their own limits.',
+  'passport-photo-maker': 'Print the A4 sheet at 100 percent scale, not fit to page, or the photo size on paper will be wrong.',
+  'heic-to-jpg': 'Conversion is one way. Keep the original HEIC if you may want the smaller file or Apple editing data later.',
+  'image-to-text': 'OCR reads clean, straight, well lit text best. A blurry or angled photo will produce mistakes, so proofread names and numbers.',
+  'protect-pdf': 'There is no password recovery here. If you forget the password, nobody, including FreeFixBox, can open the file for you.',
+  'sign-pdf': 'This places a picture of your signature on the page. It is not a certified digital signature and some official processes will not accept it.',
+  'qr-code-generator': 'Test the printed code with your own phone before you share it widely, especially with a centre logo or light colours.',
+  'wifi-qr-code-generator': 'Anyone who can see the code can join the network. Print it for guests, not for a public wall, and change the password if it spreads.',
+  'password-generator': 'Length beats cleverness. A long passphrase you can type is stronger than a short password full of symbols.',
+  'jwt-decoder': 'Decoding only reads the token. It does not prove the signature is valid, so never trust a decoded token on its own.',
+  'zakat-calculator': 'Gold and silver prices change daily, so enter today\'s rate. For a final figure on a complex case, confirm with a scholar you trust.',
+  'barcode-generator': 'A barcode you generate here scans fine, but selling through retailers needs an official GS1 number registered to your business.',
+  'invoice-generator': 'Check the invoice number, dates and bank details before sending. The PDF is made on your device, so no copy is kept here.',
+  'voice-notes': 'Short sentences with pauses transcribe better than fast speech, and a quiet room matters more than a good microphone.',
+};
+const CATEGORY_NOTES: Record<string, string> = {
+  image: 'Keep your original file. Most edits here cannot be undone once you close the tab, and the original is your way back.',
+  pdf: 'Open the downloaded PDF and flick through it before you send it on. Page order and cropped edges are easy to check and hard to fix later.',
+  text: 'Your text stays in this tab. Closing it clears everything, so copy the result before you leave.',
+  creator: 'Treat the output as a draft. The version that sounds like you will always do better than the first one generated.',
+  developer: 'Check the output against your own test case before it goes near production. Small format differences cause most bugs.',
+  student: 'Universities round and weight grades differently. If a result decides something important, confirm the method your institution uses.',
+  calculators: 'The answer is only as good as the numbers entered. Rates, fees and rounding in the real world can move the final figure.',
+};
+function noteStep(tool: Tool): string {
+  if (tool.slug === 'voice-notes') return NOTES[tool.slug];
+  return NOTES[tool.slug] ?? CATEGORY_NOTES[tool.category] ?? 'Nothing is uploaded. The whole tool runs in your browser on your own device.';
+}
 function outputStep(tool: Tool): string {
   if (FILE_CATEGORIES.has(tool.category)) {
     return 'Choose your options, check the preview or result list, then download the finished file. Batch tools give you every file at once.';
@@ -26,21 +58,19 @@ function outputStep(tool: Tool): string {
   return 'Adjust the options until the result looks right, then copy it with one click.';
 }
 
-export function howToSteps(tool: Tool): string[] {
+export function howToSteps(tool: Tool, displayName: string = tool.name): string[] {
   return [
-    inputStep(tool),
+    inputStep(tool, displayName),
     outputStep(tool),
-    tool.slug === 'voice-notes'
-      ? 'In Chrome, speech recognition uses Google speech services, so dictated audio may leave your device. The finished notes stay in this tab.'
-      : 'Nothing is uploaded. The whole tool runs in your browser on your own device, so it stays private, free and without limits.',
+    noteStep(tool),
   ];
 }
 
-export function toolFaqs(tool: Tool): Array<{ q: string; a: string }> {
+export function toolFaqs(tool: Tool, displayName: string = tool.name): Array<{ q: string; a: string }> {
   const faqs = [
     {
-      q: `Is ${tool.name} really free?`,
-      a: `Yes. ${tool.name} is free with no sign-up, no watermark and no daily limit. Other sites charge for batch files, bigger limits or exact-size results; FreeFixBox does not, because there is no server doing the work for you.`,
+      q: `Is ${displayName} really free?`,
+      a: `Yes, all of it. No sign-up, no watermark and no daily limit. The work happens on your device instead of a paid server, which is why there is nothing to charge for.`,
     },
     {
       q: FILE_CATEGORIES.has(tool.category)
@@ -49,7 +79,9 @@ export function toolFaqs(tool: Tool): Array<{ q: string; a: string }> {
       a: FILE_CATEGORIES.has(tool.category)
         ? 'No. Your files never leave your device. The tool runs entirely in your browser, which is also why there is no file-size paywall and no queue.'
         : tool.slug === 'voice-notes'
-          ? 'Your typed notes stay in this tab. Dictated audio is different: in Chrome, speech recognition uses Google speech services, so audio may leave your device for recognition, as stated on the tool before you start.'
+          ? 'Your typed notes stay in this tab. Dictated audio is different: in Chrome, speech recognition uses Google speech services, and other browsers may use their own provider, so audio may leave your device for recognition, as stated on the tool before you start.'
+          : tool.slug === 'text-to-speech'
+            ? 'A device voice reads on your device. A voice marked online in the tool is provided by your browser maker, so text read with it may be sent to that provider, as stated on the tool.'
           : 'No. Everything you type stays in your browser tab. Nothing is sent anywhere, and closing the tab clears it.',
     },
   ];

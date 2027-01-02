@@ -1,4 +1,6 @@
 /* Developer-tool logic: pure, testable, runs entirely on the device. */
+import { createExactNumberGuard } from './toolLogic.js';
+
 const fail = (m) => { throw new Error(m); };
 const clampInt = (v, min, max, label) => {
   const n = Math.floor(Number(v));
@@ -40,13 +42,18 @@ export function processJson(text = '', { mode = 'format', indent = 2, sortKeys =
   if (!String(text).trim()) fail('Paste some JSON first.');
   let parsed;
   try { parsed = JSON.parse(text); } catch (e) { fail(`That is not valid JSON. ${e.message}`); }
-  const value = sortKeys ? sortDeep(parsed) : parsed;
+  // Stats come from the plain parse so a lone big integer still reads
+  // as a number; the output parse protects exact digits (see
+  // createExactNumberGuard) so 64-bit IDs are not rounded.
+  const guard = createExactNumberGuard(text);
+  const exact = JSON.parse(guard.protectJsonText(text));
+  const value = sortKeys ? sortDeep(exact) : exact;
   const stats = jsonStats(parsed);
   if (mode === 'validate') {
     return { output: ['Valid JSON.', `Top level: ${stats.type}.`, `Total keys: ${stats.keys}.`, `Total values: ${stats.nodes}.`, `Deepest nesting: ${stats.maxDepth} level${stats.maxDepth === 1 ? '' : 's'}.`, `Input size: ${new TextEncoder().encode(text).length} bytes.`].join('\n'), stats };
   }
   const pad = indent === 'tab' ? '\t' : clampInt(indent, 0, 8, 'Indent');
-  const output = mode === 'minify' ? JSON.stringify(value) : JSON.stringify(value, null, pad);
+  const output = guard.restore(mode === 'minify' ? JSON.stringify(value) : JSON.stringify(value, null, pad));
   return { output, stats };
 }
 
@@ -60,7 +67,9 @@ export function bytesToBase64(bytes, { urlSafe = false, padding = true } = {}) {
   return out;
 }
 export function base64ToBytes(text = '') {
-  const clean = String(text).trim().replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  // Accept a whole data URL too, since the file encoder can produce one.
+  const withoutPrefix = String(text).trim().replace(/^data:[^,]*;base64,/i, '');
+  const clean = withoutPrefix.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
   if (!clean) fail('Paste Base64 first.');
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(clean) || clean.replace(/=+$/, '').length % 4 === 1) {
     fail('That is not valid Base64. Check for missing or extra characters.');
@@ -123,7 +132,7 @@ const WORDS = ('apple river mountain silver garden window planet coffee bridge t
   'magnet nectar olive pepper quartz ribbon saddle temple umbrella valley walnut yellow zephyr anchor beacon cactus dolphin ' +
   'ember fjord glacier harvest inkwell juniper kettle lagoon meteor nutmeg orchard pebble quiver raven saffron tundra urban ' +
   'violet whisper xenon yonder zinc almond breeze canyon dagger eclipse feather granite horizon indigo jasmine kelp lantern ' +
-  'mango nomad oasis pollen quill ripple solar topaz unity voyage willow2 xenial yarrow zenith atlas birch cobalt dune ' +
+  'mango nomad oasis pollen quill ripple solar topaz unity voyage wisteria xenial yarrow zenith atlas birch cobalt dune ' +
   'elm flint grove hazel iris jade krill lotus mistral north onyx pine quest ridge slate thistle umbra vale wren ' +
   'yarn zeal acorn basin cedar drift estuary fern garnet heath inlet jasper knoll larch morrow notch opal prairie').split(' ');
 const strengthOf = (bits) => (bits < 40 ? 'Weak' : bits < 65 ? 'Fair' : bits < 100 ? 'Strong' : 'Very strong');
@@ -203,6 +212,8 @@ export function decodeJwtDetailed(token = '', nowSeconds = Math.floor(Date.now()
   };
   const header = decodeJson(parts[0], 'header');
   const payload = decodeJson(parts[1], 'payload');
+  if (!header || typeof header !== 'object' || Array.isArray(header)) fail('The header part of that token is not a JSON object, so it is not a valid JWT.');
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) fail('The payload part of that token is not a JSON object, so it is not a valid JWT.');
   let signatureBytes = 0;
   try { signatureBytes = parts[2] ? base64ToBytes(parts[2]).length : 0; } catch { fail('The signature part is not valid Base64URL.'); }
   const claims = Object.entries(payload).map(([key, value]) => {
@@ -309,12 +320,21 @@ function cronFieldValues(field, spec) {
     return n;
   };
   for (const part of field.split(',')) {
-    const [range, stepText] = part.split('/');
+    if (part === '') fail(`The ${spec.label.toLowerCase()} field has an empty item. Remove the extra comma.`);
+    const segments = part.split('/');
+    if (segments.length > 2 || segments.some((seg) => seg === '')) {
+      fail(`"${part}" is not valid for ${spec.label.toLowerCase()}. Use a value, a range like 1-5, or a step like */5.`);
+    }
+    const [range, stepText] = segments;
     const step = stepText === undefined ? 1 : Number(stepText);
     if (!Number.isInteger(step) || step < 1) fail(`Step "${stepText}" in ${spec.label.toLowerCase()} must be a positive number.`);
     let lo; let hi;
-    if (range === '*' || range === '?') { lo = spec.min; hi = spec.max; }
-    else if (range.includes('-')) { [lo, hi] = range.split('-').map(parse); }
+    if (range === '*' || (range === '?' && (spec.label === 'Day of month' || spec.label === 'Day of week'))) { lo = spec.min; hi = spec.max; }
+    else if (range.includes('-')) {
+      const bounds = range.split('-');
+      if (bounds.length !== 2 || bounds.some((b) => b === '')) fail(`Range "${range}" in ${spec.label.toLowerCase()} is not valid. Use a range like 1-5.`);
+      [lo, hi] = bounds.map(parse);
+    }
     else { lo = parse(range); hi = stepText === undefined ? lo : spec.max; }
     if (lo > hi) fail(`Range "${range}" in ${spec.label.toLowerCase()} starts after it ends.`);
     for (let v = lo; v <= hi; v += step) values.add(spec.label === 'Day of week' && v === 7 ? 0 : v);
@@ -343,17 +363,34 @@ export function explainCronDev(expression = '', { from = new Date(), count = 5 }
   const dowRestricted = fields[4] !== '*' && fields[4] !== '?';
   const wanted = clampInt(count, 1, 20, 'Next runs to show');
   const next = [];
-  const cursor = new Date(from); cursor.setSeconds(0, 0); cursor.setMinutes(cursor.getMinutes() + 1);
-  for (let guard = 0; guard < 2200000 && next.length < wanted; guard += 1) {
+  // Search day by day, then the matching times within the day, so rare
+  // schedules like 29 February can list 20 runs without scanning decades
+  // minute by minute.
+  const start = new Date(from); start.setSeconds(0, 0);
+  const sortedHours = [...hours].sort((a, b) => a - b);
+  const sortedMinutes = [...minutes].sort((a, b) => a - b);
+  for (let dayOffset = 0; dayOffset < 366 * 101 && next.length < wanted; dayOffset += 1) {
+    const day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + dayOffset);
+    if (!months.has(day.getMonth() + 1)) continue;
     const dayMatch = domRestricted && dowRestricted
-      ? dom.has(cursor.getDate()) || dow.has(cursor.getDay())
-      : dom.has(cursor.getDate()) && dow.has(cursor.getDay());
-    if (minutes.has(cursor.getMinutes()) && hours.has(cursor.getHours()) && months.has(cursor.getMonth() + 1) && dayMatch) {
-      next.push(new Date(cursor));
+      ? dom.has(day.getDate()) || dow.has(day.getDay())
+      : dom.has(day.getDate()) && dow.has(day.getDay());
+    if (!dayMatch) continue;
+    for (const hour of sortedHours) {
+      for (const minute of sortedMinutes) {
+        const run = new Date(day.getFullYear(), day.getMonth(), day.getDate(), hour, minute);
+        // Skip wall times that do not exist on a spring-forward day: the
+        // Date constructor rolls them forward, so the hour would differ.
+        if (run.getHours() !== hour || run.getMinutes() !== minute) continue;
+        if (run > start) {
+          next.push(run);
+          if (next.length >= wanted) break;
+        }
+      }
+      if (next.length >= wanted) break;
     }
-    cursor.setMinutes(cursor.getMinutes() + 1);
   }
-  if (!next.length) fail('No run time found in the next four years. Check the day and month fields, for example 31 February never happens.');
+  if (!next.length) fail('No run time found. Check the day and month fields, for example 31 February never happens.');
   const breakdown = fields.map((f, i) => describeField(f, CRON_FIELDS[i], sets[i]));
   const everyMinute = fields[0] === '*' && fields[1] === '*';
   const summary = everyMinute && !domRestricted && !dowRestricted && fields[3] === '*'
@@ -411,37 +448,147 @@ export function beautifyCss(css = '', { indent = '2' } = {}) {
   const pad = indent === 'tab' ? '\t' : ' '.repeat(clampInt(indent, 1, 8, 'Indent'));
   const tokens = [];
   let i = 0;
+  let spaceBefore = false;
+  const push = (type, value) => { tokens.push({ type, value, spaceBefore }); spaceBefore = false; };
+  const scanString = (start) => {
+    const quote = input[start];
+    let j = start + 1;
+    while (j < input.length) {
+      const ch = input[j];
+      if (ch === '\\') { j += 2; continue; }
+      if (ch === quote) return j + 1;
+      if (ch === '\n' || ch === '\r' || ch === '\f') break;
+      j += 1;
+    }
+    fail('A string is never closed. Check your quotes and try again.');
+  };
   while (i < input.length) {
     const ch = input[i];
-    if (/\s/.test(ch)) { i += 1; continue; }
+    if (/\s/.test(ch)) { spaceBefore = true; i += 1; continue; }
     if (input.startsWith('/*', i)) {
       const end = input.indexOf('*/', i + 2);
-      tokens.push({ type: 'comment', value: input.slice(i, end === -1 ? input.length : end + 2) });
+      push('comment', input.slice(i, end === -1 ? input.length : end + 2));
       i = end === -1 ? input.length : end + 2; continue;
     }
     if (ch === '"' || ch === "'") {
-      let j = i + 1;
-      while (j < input.length && input[j] !== ch) { if (input[j] === '\\') j += 1; j += 1; }
-      tokens.push({ type: 'text', value: input.slice(i, j + 1) }); i = j + 1; continue;
+      const end = scanString(i);
+      push('string', input.slice(i, end)); i = end; continue;
     }
-    if ('{};:'.includes(ch)) { tokens.push({ type: ch, value: ch }); i += 1; continue; }
+    // url(...) is one token, quoted or not: an unquoted data URI contains
+    // ; and : characters that must not be read as declaration punctuation.
+    if (/^url\(/i.test(input.slice(i)) && (i === 0 || !/[\w-]/.test(input[i - 1]))) {
+      let j = i + 4;
+      while (j < input.length && /\s/.test(input[j])) j += 1;
+      if (input[j] === '"' || input[j] === "'") {
+        const strEnd = scanString(j);
+        let k = strEnd;
+        while (k < input.length && /\s/.test(input[k])) k += 1;
+        if (input[k] !== ')') fail('A url(...) is never closed. Check the closing bracket and try again.');
+        push('url', `${input.slice(i, i + 3)}(${input.slice(j, strEnd)})`); i = k + 1;
+      } else {
+        let k = j;
+        while (k < input.length && input[k] !== ')') { if (input[k] === '\\') k += 1; k += 1; }
+        if (k >= input.length) fail('A url(...) is never closed. Check the closing bracket and try again.');
+        push('url', `${input.slice(i, i + 3)}(${input.slice(j, k).trim()})`); i = k + 1;
+      }
+      continue;
+    }
+    if ('{};:'.includes(ch)) { push(ch, ch); i += 1; continue; }
     let j = i;
-    while (j < input.length && !/[\s{};:"']/.test(input[j]) && !input.startsWith('/*', j)) j += 1;
-    tokens.push({ type: 'text', value: input.slice(i, j) }); i = j;
+    while (j < input.length && !/[\s{};:"']/.test(input[j]) && !input.startsWith('/*', j)
+      && !(j > i && /^url\(/i.test(input.slice(j)) && !/[\w-]/.test(input[j - 1]))) j += 1;
+    push('text', input.slice(i, j)); i = j;
   }
+  // Format one segment (the tokens before a { ; or }). A colon means
+  // different things in each place: "a:hover" and ":root" in a selector,
+  // "(max-width: 600px)" in a media query, "color: red" in a declaration.
+  // A space before a selector colon is a descendant combinator
+  // (".card :hover"), so it is preserved, never formatted away.
+  const formatSegment = (segment, kind) => {
+    let out = '';
+    let parenDepth = 0;
+    let declarationColonDone = false;
+    const atRule = segment[0]?.type === 'text' && segment[0].value.startsWith('@');
+    segment.forEach((tok, idx) => {
+      if (tok.type === ':') {
+        const selectorParen = segment.slice(0, idx)
+          .some((t) => t.type === 'text' && /:(?:not|is|has|where|matches|nth-[a-z-]+)\(|selector\(/i.test(t.value));
+        if (kind === 'declaration' && !declarationColonDone && parenDepth === 0) {
+          out += ': ';
+          declarationColonDone = true;
+        } else if (parenDepth > 0 && kind !== 'declaration' && atRule && !selectorParen) {
+          out += ': ';
+        } else {
+          if (tok.spaceBefore && out && !out.endsWith(' ') && !out.endsWith('(') && !out.endsWith('[')) out += ' ';
+          out += ':';
+        }
+        return;
+      }
+      let value = tok.value;
+      // "red!important" reads as "red !important"; a leading comma token
+      // (",sans-serif") gains its following space. Strings, urls and
+      // comments are never rewritten.
+      if (kind === 'declaration' && tok.type === 'text' && /\S!important$/i.test(value)) {
+        value = value.replace(/!important$/i, ' !important');
+      } else if (tok.type === 'text' && value.startsWith(',') && value.length > 1) {
+        value = `, ${value.slice(1)}`;
+      }
+      const prev = segment[idx - 1];
+      let space = false;
+      if (out && !out.endsWith(' ')) {
+        if (tok.type === 'comment') space = !/[([:=]$/.test(out);
+        else if (prev?.type === 'comment') space = !/^[)\],]/.test(value);
+        else if (/^[)\],]/.test(value)) space = false;
+        else if (/[([=]$/.test(out) || out.endsWith(':')) space = false;
+        else if (value === '!') space = true;
+        else if (out.endsWith('!') && /^important$/i.test(value)) space = false;
+        else space = true;
+      }
+      out += (space ? ' ' : '') + value;
+      if (tok.type === 'text') {
+        const opens = (value.match(/\(/g) || []).length;
+        const closes = (value.match(/\)/g) || []).length;
+        parenDepth = Math.max(0, parenDepth + opens - closes);
+      }
+    });
+    return out.trim();
+  };
   const lines = [];
-  let depth = 0; let line = '';
-  const flush = () => { if (line.trim()) lines.push(pad.repeat(depth) + line.trim()); line = ''; };
-  for (let k = 0; k < tokens.length; k += 1) {
-    const tok = tokens[k];
-    if (tok.type === '{') { line += ' {'; flush(); depth += 1; }
-    else if (tok.type === '}') { if (depth > 0 && line.includes(': ') && !line.trimEnd().endsWith(';')) line += ';'; flush(); depth = Math.max(0, depth - 1); lines.push(`${pad.repeat(depth)}}`); }
-    else if (tok.type === ';') { line += ';'; flush(); }
-    else if (tok.type === ':') { line += ': '; }
-    else if (tok.type === 'comment') { flush(); lines.push(pad.repeat(depth) + tok.value); }
-    else { line += (line && !line.endsWith(' ') && !line.endsWith('(') ? ' ' : '') + tok.value; }
+  let depth = 0;
+  let segment = [];
+  const flushSegment = (kind, suffix, terminator = null) => {
+    let text = formatSegment(segment, kind);
+    // --toggle: ; has a single space as its value (the space-toggle
+    // trick); formatting must not collapse it to an empty value.
+    const customEmpty = kind === 'declaration' && segment.length === 2
+      && segment[0].type === 'text' && segment[0].value.startsWith('--') && segment[1].type === ':';
+    if (customEmpty && terminator?.spaceBefore && suffix) text += ' ';
+    segment = [];
+    if (text) lines.push(pad.repeat(depth) + text + suffix);
+    return text;
+  };
+  for (const tok of tokens) {
+    if (tok.type === '{') {
+      flushSegment('selector', ' {', tok);
+      depth += 1;
+    } else if (tok.type === ';') {
+      // A semicolon at depth 0 ends an at-rule like @import, not a declaration.
+      flushSegment(depth === 0 ? 'selector' : 'declaration', ';', tok);
+    } else if (tok.type === '}') {
+      flushSegment('declaration', segment.length ? ';' : '', tok);
+      depth -= 1;
+      if (depth < 0) fail('That CSS has unbalanced braces. Check for an extra closing }.');
+      lines.push(`${pad.repeat(depth)}}`);
+    } else if (tok.type === 'comment' && segment.length === 0) {
+      lines.push(pad.repeat(depth) + tok.value);
+    } else {
+      // A comment inside a segment stays inline: flushing it to its own
+      // line would drop the semicolon after "color: red /* note */" and
+      // merge the next declaration into this one.
+      segment.push(tok);
+    }
   }
-  flush();
+  flushSegment(depth === 0 ? 'selector' : 'declaration', '');
   if (depth !== 0) fail('That CSS has unbalanced braces. Check for a missing closing }.');
   return lines.join('\n');
 }

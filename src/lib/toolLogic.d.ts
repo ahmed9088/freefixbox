@@ -1,3 +1,4 @@
+export function countSentences(text?: string): number;
 export function countText(text?: string, options?: { wordsPerMinute?: number; speakingWordsPerMinute?: number }): { words: number; characters: number; charactersNoSpaces: number; sentences: number; paragraphs: number; lines: number; readingMinutes: number; readingSeconds: number; speakingMinutes: number; speakingSeconds: number; uniqueWords: number; averageWordLength: number; averageSentenceWords: number; longestWord: string };
 export function keywordFrequency(text?: string, options?: { limit?: number; excludeStopWords?: boolean }): { word: string; count: number; percent: number }[];
 export function textTarget(text: string, options: { target: number | string; unit?: 'words' | 'characters' | 'charactersNoSpaces' }): { current: number; target: number; unit: string; remaining: number; overBy: number; percent: number; met: boolean };
@@ -8,6 +9,8 @@ export function dedupeLines(text: string, options?: { caseSensitive?: boolean; t
 export function generateLorem(options?: { mode?: string; count?: number | string; sentencesPerParagraph?: number | string; seed?: number; startWithLorem?: boolean; html?: boolean }): string;
 export function loremIpsum(paragraphs?: number, sentencesPerParagraph?: number, seedValue?: number): string;
 export function formatJson(text: string, indent?: number): string;
+export function needsExactNumberPreservation(token: string): boolean;
+export function createExactNumberGuard(source?: string): { sentinelFor: (token: string) => string; protectJsonText: (text: string) => string; restore: (output: string) => string };
 export function base64Encode(text?: string): string;
 export function base64Decode(text?: string): string;
 export function urlEncode(text?: string): string;
@@ -26,5 +29,5 @@ export const UNIT_GROUPS: Record<string, { label: string; base: string; units: R
 export function convertUnit(group: string, from: string, to: string, value: string | number): number;
 export function convertTemperature(from: string, to: string, value: string | number): number;
 export function gpa(rows: { gradePoint: string | number; credits: string | number }[]): { gpa: number; totalCredits: number; totalPoints: number };
-export function parseColor(input?: string): { r: number; g: number; b: number };
-export function describeColor(input: string): { hex: string; rgb: string; hsl: string; r: number; g: number; b: number };
+export function parseColor(input?: string): { r: number; g: number; b: number; a: number };
+export function describeColor(input: string): { hex: string; rgb: string; hsl: string; r: number; g: number; b: number; a: number };

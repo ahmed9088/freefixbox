@@ -13,7 +13,7 @@ export function jsonToCsv(text?: string, options?: { delimiter?: string; flatten
 export function decodeJwt(token?: string): { header: Record<string, unknown>; payload: Record<string, unknown>; notes: string[] };
 export function testRegex(pattern?: string, flags?: string, text?: string, options?: { replaceWith?: string | null }): { count: number; matches: { match: string; index: number; end: number; groups: (string | undefined)[]; namedGroups: Record<string, string | undefined> }[]; truncated: boolean; flags: string; replaced?: string };
 export function htmlEntities(text?: string, direction?: string): string;
-export function markdownToHtml(md?: string, options?: { headingIds?: boolean }): string;
+export function markdownToHtml(md?: string, options?: { headingIds?: boolean; blockRemoteImages?: boolean }): string;
 export function explainCron(expression?: string, from?: Date): { summary: string; next: string[] };
 export function metaTags(input?: { title?: string; description?: string; url?: string; image?: string; type?: string }): string;
 export function robotsTxt(input?: { sitemap?: string; disallow?: string; allow?: string; allowAll?: boolean; userAgent?: string; crawlDelay?: string | number; blockAll?: boolean }): string;
