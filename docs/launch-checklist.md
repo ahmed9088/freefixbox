@@ -129,7 +129,8 @@ on is a deliberate, disclosed change:
       with an empty or half-migrated site risks rejection.
 - [ ] **Update `/privacy/` before enabling ads**, naming Google AdSense
       and advertising cookies. This is a hard rule for this project.
-- [ ] Add the AdSense domains to the CSP in `vercel.json`
+- [ ] Add the AdSense domains to the CSP in `public/_headers`
+      (Cloudflare production) and `vercel.json`
       (`script-src`, `connect-src`, `img-src`, `frame-src`); the current
       policy will block ad scripts, which is intentional while ads are off.
 - [ ] Set `NEXT_PUBLIC_ADSENSE_CLIENT` and `NEXT_PUBLIC_ENABLE_ADS=true`,
